@@ -303,4 +303,64 @@ mod tests {
             assert!(has_nonzero);
         }
     }
+
+    #[test]
+    fn test_retroarch_override_disables_all_hotkeys() {
+        let cfg = include_str!("../muos/retroarch-override.cfg");
+        let mut map = std::collections::HashMap::new();
+        for line in cfg.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = trimmed.split_once('=') {
+                map.insert(k.trim(), v.trim().trim_matches('"'));
+            }
+        }
+
+        // Because input_enable_hotkey_btn = "nul" lets double-tap MENU exit without a modifier,
+        // every other RetroArch hotkey must be explicitly nulled to override stock muOS bindings.
+        assert_eq!(map.get("input_enable_hotkey_btn"), Some(&"nul"));
+        assert_eq!(map.get("input_exit_emulator_btn"), Some(&"10"));
+        assert_eq!(map.get("quit_press_twice"), Some(&"true"));
+        assert_eq!(map.get("input_menu_toggle_gamepad_combo"), Some(&"0"));
+        assert_eq!(map.get("input_quit_gamepad_combo"), Some(&"0"));
+
+        for action in [
+            "input_menu_toggle",
+            "input_toggle_fast_forward",
+            "input_hold_fast_forward",
+            "input_toggle_slowmotion",
+            "input_hold_slowmotion",
+            "input_rewind",
+            "input_save_state",
+            "input_load_state",
+            "input_state_slot_increase",
+            "input_state_slot_decrease",
+            "input_reset",
+            "input_pause_toggle",
+            "input_frame_advance",
+            "input_fps_toggle",
+            "input_screenshot",
+            "input_shader_next",
+            "input_shader_prev",
+            "input_cheat_toggle",
+            "input_disk_eject_toggle",
+            "input_disk_next",
+            "input_disk_prev",
+            "input_volume_up",
+            "input_volume_down",
+            "input_audio_mute",
+        ] {
+            for suffix in ["", "_btn", "_axis"] {
+                let key = format!("{}{}", action, suffix);
+                assert_eq!(
+                    map.get(key.as_str()),
+                    Some(&"nul"),
+                    "muos/retroarch-override.cfg must set {} = \"nul\"",
+                    key
+                );
+            }
+        }
+    }
 }
