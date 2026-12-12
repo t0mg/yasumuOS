@@ -832,14 +832,116 @@ impl UiCanvas {
         Ok(())
     }
 
+    pub fn fill_polygon(&mut self, points: &[(f32, f32)], (r, g, b): (u8, u8, u8), a: u8) {
+        let Some((&first, rest)) = points.split_first() else {
+            return;
+        };
+        let mut pb = PathBuilder::new();
+        pb.move_to(first.0, first.1);
+        for &(x, y) in rest {
+            pb.line_to(x, y);
+        }
+        pb.close();
+        let Some(path) = pb.finish() else {
+            return;
+        };
+        let mut paint = Paint::default();
+        paint.set_color_rgba8(r, g, b, a);
+        paint.anti_alias = true;
+        self.pixmap
+            .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+    }
+
+    /// Draws the geometric yasumuOS `Y` emblem (matching the 64×64 SVG favicon) centered at `(cx, cy)`.
+    /// `badge_size` is the width/height of the 64×64 viewBox in pixels.
+    pub fn draw_yasumu_emblem(&mut self, cx: f32, cy: f32, badge_size: f32, with_badge: bool) {
+        let s = badge_size / 64.0;
+        let ox = cx - badge_size * 0.5;
+        let oy = cy - badge_size * 0.5;
+        let pt = |x: f32, y: f32| (ox + x * s, oy + y * s);
+
+        // Subtle warm halo directly behind the emblem
+        if let Some(shader) = RadialGradient::new(
+            Point::from_xy(cx, cy - badge_size * 0.04),
+            Point::from_xy(cx, cy - badge_size * 0.04),
+            badge_size * 0.56,
+            vec![
+                GradientStop::new(0.0, Color::from_rgba8(SIGNAL_ORANGE.0, SIGNAL_ORANGE.1, SIGNAL_ORANGE.2, 16)),
+                GradientStop::new(0.55, Color::from_rgba8(SIGNAL_ORANGE.0, SIGNAL_ORANGE.1, SIGNAL_ORANGE.2, 4)),
+                GradientStop::new(1.0, Color::from_rgba8(SIGNAL_ORANGE.0, SIGNAL_ORANGE.1, SIGNAL_ORANGE.2, 0)),
+            ],
+            SpreadMode::Pad,
+            Transform::identity(),
+        ) {
+            let mut paint = Paint::default();
+            paint.shader = shader;
+            paint.anti_alias = true;
+            let r = badge_size * 0.65;
+            if let Some(rect) = Rect::from_xywh(cx - r, cy - r, r * 2.0, r * 2.0) {
+                self.pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+            }
+        }
+
+        if with_badge {
+            // Rounded obsidian tile matching favicon `<rect x='2' y='2' width='60' height='60' rx='13'/>`
+            self.fill_rounded_rect(
+                ox + 2.0 * s,
+                oy + 2.0 * s,
+                60.0 * s,
+                60.0 * s,
+                13.0 * s,
+                SURFACE_MATTE,
+                255,
+            );
+            self.stroke_rounded_rect(
+                ox + 2.0 * s,
+                oy + 2.0 * s,
+                60.0 * s,
+                60.0 * s,
+                13.0 * s,
+                1.5,
+                HAIRLINE,
+                255,
+            );
+        }
+
+        // Right arm (Amber Gold): polygon 49,14 39,14 29,34 36,36
+        self.fill_polygon(
+            &[pt(49.0, 14.0), pt(39.0, 14.0), pt(29.0, 34.0), pt(36.0, 36.0)],
+            AMBER_GOLD,
+            255,
+        );
+        // Left arm (Signal Orange): polygon 15,14 25,14 36,34 28,37
+        self.fill_polygon(
+            &[pt(15.0, 14.0), pt(25.0, 14.0), pt(36.0, 34.0), pt(28.0, 37.0)],
+            SIGNAL_ORANGE,
+            255,
+        );
+        // Vertical stem (Signal Orange): rect x=27.5 y=31 w=9 h=20 rx=4
+        self.fill_rounded_rect(
+            ox + 27.5 * s,
+            oy + 31.0 * s,
+            9.0 * s,
+            20.0 * s,
+            4.0 * s,
+            SIGNAL_ORANGE,
+            255,
+        );
+    }
+
     /// Renders the Obsidian Handheld boot splash screen (640×480).
-    /// For `"yasumuOS"`, styles `yasu` in Signal Orange and `muOS` in Amber/Mustard Gold.
+    /// Displays the geometric `Y` emblem above the wordmark (`yasu` in Signal Orange + `muOS` in Amber Gold).
     pub fn render_splash_screen(&mut self, wordmark: &str) {
         self.draw_ambient_bg(SIGNAL_ORANGE, 0.20);
         let cx = (self.width as f32) * 0.5;
         let cy = (self.height as f32) * 0.5;
-        let size = 60.0f32;
+
+        // Bare floating geometric Y emblem centered above the wordmark
+        self.draw_yasumu_emblem(cx, cy - 48.0, 172.0, false);
+
+        let size = 30.5f32;
         let tracking = 0.04f32;
+        let wordmark_y = cy + 60.0;
 
         if wordmark.eq_ignore_ascii_case("yasumuos") {
             let parts: [(&str, (u8, u8, u8)); 2] = [
@@ -858,7 +960,7 @@ impl UiCanvas {
                 self.draw_text(
                     seg,
                     x,
-                    cy + 16.0,
+                    wordmark_y,
                     FontKind::SansExtraBold,
                     size,
                     tracking,
@@ -870,7 +972,7 @@ impl UiCanvas {
             self.draw_text_centered(
                 wordmark,
                 cx,
-                cy + 16.0,
+                wordmark_y,
                 FontKind::SansExtraBold,
                 size,
                 tracking,

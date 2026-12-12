@@ -321,12 +321,12 @@ impl LauncherApp {
 
     pub(super) fn render_shutdown_screen(&mut self) {
         let tr = self.tr();
-        // Matches bootlogo.bmp (yasu in Signal Orange + muOS in Amber Gold + 0.20 orange glow)
+        // Matches bootlogo.bmp (Y emblem + yasu in Signal Orange + muOS in Amber Gold)
         self.ui.render_splash_screen("yasumuOS");
         self.ui.draw_text_centered(
             tr.shutting_down_sub,
             320.0,
-            296.0,
+            348.0,
             FontKind::SansRegular,
             19.0,
             0.02,

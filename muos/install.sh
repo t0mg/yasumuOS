@@ -20,8 +20,14 @@ cp -f "${SCRIPT_DIR}/ap-up.sh" "${YASUMU_DIR}/ap-up.sh"
 cp -f "${SCRIPT_DIR}/ap-down.sh" "${YASUMU_DIR}/ap-down.sh"
 cp -f "${SCRIPT_DIR}/frontend-wrapper.sh" "${YASUMU_DIR}/frontend-wrapper.sh"
 cp -f "${SCRIPT_DIR}/uninstall.sh" "${YASUMU_DIR}/uninstall.sh"
-if [ -f "${SCRIPT_DIR}/bootlogo.bmp" ]; then
-    cp -f "${SCRIPT_DIR}/bootlogo.bmp" "${YASUMU_DIR}/bootlogo.bmp"
+# Generate boot splash directly from the installed binary so the version stamp always matches
+if "${YASUMU_DIR}/yasumu" generate-splash "${YASUMU_DIR}/bootlogo.bmp.new" >/dev/null 2>&1; then
+    mv -f "${YASUMU_DIR}/bootlogo.bmp.new" "${YASUMU_DIR}/bootlogo.bmp"
+else
+    rm -f "${YASUMU_DIR}/bootlogo.bmp.new"
+    if [ -f "${SCRIPT_DIR}/bootlogo.bmp" ]; then
+        cp -f "${SCRIPT_DIR}/bootlogo.bmp" "${YASUMU_DIR}/bootlogo.bmp"
+    fi
 fi
 if [ -f "${SCRIPT_DIR}/cjk-fallback.ttf" ]; then
     cp -f "${SCRIPT_DIR}/cjk-fallback.ttf" "${YASUMU_DIR}/cjk-fallback.ttf"

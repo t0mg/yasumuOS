@@ -6,6 +6,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN_PATH="${1:-${ROOT_DIR}/target/aarch64-unknown-linux-gnu/release/yasumu}"
+SPLASH_PATH="${2:-${YASUMU_BOOTLOGO:-}}"
 if [ ! -f "$BIN_PATH" ]; then
     BIN_PATH="${ROOT_DIR}/target/release/yasumu"
 fi
@@ -35,8 +36,15 @@ cp -f "${ROOT_DIR}/muos/ap-down.sh" "${APP_BIN}/ap-down.sh"
 cp -f "${ROOT_DIR}/muos/frontend-wrapper.sh" "${APP_BIN}/frontend-wrapper.sh"
 cp -f "${ROOT_DIR}/muos/install.sh" "${APP_BIN}/install.sh"
 cp -f "${ROOT_DIR}/muos/uninstall.sh" "${APP_BIN}/uninstall.sh"
-if [ -f "${ROOT_DIR}/assets/bootlogo.bmp" ]; then
-    cp -f "${ROOT_DIR}/assets/bootlogo.bmp" "${APP_BIN}/bootlogo.bmp"
+if [ -n "$SPLASH_PATH" ] && [ -f "$SPLASH_PATH" ]; then
+    cp -f "$SPLASH_PATH" "${APP_BIN}/bootlogo.bmp"
+elif "$BIN_PATH" generate-splash "${APP_BIN}/bootlogo.bmp.tmp" >/dev/null 2>&1; then
+    mv -f "${APP_BIN}/bootlogo.bmp.tmp" "${APP_BIN}/bootlogo.bmp"
+else
+    rm -f "${APP_BIN}/bootlogo.bmp.tmp"
+    if [ -f "${ROOT_DIR}/assets/bootlogo.bmp" ]; then
+        cp -f "${ROOT_DIR}/assets/bootlogo.bmp" "${APP_BIN}/bootlogo.bmp"
+    fi
 fi
 if [ -f "${ROOT_DIR}/assets/fonts/CJK-Fallback.ttf" ]; then
     cp -f "${ROOT_DIR}/assets/fonts/CJK-Fallback.ttf" "${APP_BIN}/cjk-fallback.ttf"

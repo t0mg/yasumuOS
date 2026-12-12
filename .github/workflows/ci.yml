@@ -23,12 +23,25 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: Run unit & end-to-end integration tests
         run: cargo test --all-targets
+      - name: Generate boot splash with current version stamp
+        run: cargo run -- generate-splash dist/bootlogo.bmp
+      - name: Upload generated boot splash
+        uses: actions/upload-artifact@v4
+        with:
+          name: yasumuOS-bootlogo
+          path: dist/bootlogo.bmp
 
   cross-compile-arm64:
     name: ARM64 (aarch64-unknown-linux-gnu) Cross-Compile & .muxapp Packaging
+    needs: [test-x86_64]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Download generated boot splash
+        uses: actions/download-artifact@v4
+        with:
+          name: yasumuOS-bootlogo
+          path: dist
       - name: Install ARM64 cross toolchain & SDL2 sysroot
         run: |
           sudo dpkg --add-architecture arm64
@@ -51,7 +64,7 @@ jobs:
           QUOS_SDL2_LIB_DIR: /usr/lib/aarch64-linux-gnu
         run: cargo build --release --target aarch64-unknown-linux-gnu
       - name: Package muOS .muxapp & tarball
-        run: ./scripts/package-release.sh target/aarch64-unknown-linux-gnu/release/yasumu
+        run: ./scripts/package-release.sh target/aarch64-unknown-linux-gnu/release/yasumu dist/bootlogo.bmp
       - name: Upload deployable archives
         uses: actions/upload-artifact@v4
         with:

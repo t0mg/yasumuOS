@@ -28,6 +28,11 @@ if [ -f "$YASUMU_NEW" ]; then
     sleep 0.2
     mv -f "$YASUMU_NEW" "$YASUMU_BIN"
     chmod +x "$YASUMU_BIN"
+    if "$YASUMU_BIN" generate-splash "${YASUMU_SPLASH}.new" >/dev/null 2>&1; then
+        mv -f "${YASUMU_SPLASH}.new" "$YASUMU_SPLASH"
+    else
+        rm -f "${YASUMU_SPLASH}.new"
+    fi
 fi
 
 # 2. Apply custom boot splash reversibly (backs up stock bootlogo.bmp once to .yasumu.bak)
