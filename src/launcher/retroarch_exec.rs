@@ -91,16 +91,21 @@ fn find_retroarch_ttf_font() -> Option<PathBuf> {
     None
 }
 
-pub(super) fn execute_retroarch_game(socket_path: &Path, game: &DiscoveredGame, lang: Language) {
-    let retroarch_bin = find_retroarch_binary();
-    let core_path = find_libretro_core(&game.core_so);
-    let override_cfg = std::env::var("YASUMU_RETROARCH_CFG")
-        .or_else(|_| std::env::var("QUOS_RETROARCH_CFG"))
-        .unwrap_or_else(|_| "/opt/yasumu/retroarch-override.cfg".to_string());
+/// Returns true for classic consoles that do not use L2/R2 shoulder triggers in gameplay,
+/// allowing R2 (hold) for Fast Forward and L2 (hold) for Rewind without conflicting with games.
+fn supports_trigger_speed_hotkeys(system_badge: &str) -> bool {
+    matches!(
+        system_badge,
+        "GB" | "GBC" | "GBA" | "NES" | "SNES" | "MD" | "SEGA" | "PCE" | "PICO8"
+    )
+}
 
-    // Write dynamic RetroArch user_language + discovered TrueType OSD font + per-system font size
-    let lang_cfg_path = "/tmp/yasumu-lang.cfg";
-    let osd_font_size = match game.system_badge.as_str() {
+fn build_dynamic_retroarch_cfg(
+    system_badge: &str,
+    lang: Language,
+    font_path: Option<&Path>,
+) -> String {
+    let osd_font_size = match system_badge {
         "GB" | "GBC" => "27.000000",
         "GBA" => "30.000000",
         _ => "42.000000",
@@ -110,14 +115,39 @@ pub(super) fn execute_retroarch_game(socket_path: &Path, game: &DiscoveredGame, 
         lang.retroarch_user_language_id(),
         osd_font_size
     );
-    if let Some(font_path) = find_retroarch_ttf_font() {
-        eprintln!(
-            "[yasumu-launcher] RetroArch OSD font: {} (size={})",
-            font_path.display(),
-            osd_font_size
-        );
+    if let Some(font_path) = font_path {
         dynamic_cfg.push_str(&format!("video_font_path = \"{}\"\n", font_path.display()));
     }
+    if supports_trigger_speed_hotkeys(system_badge) {
+        // Free L2/R2 from core inputs and map R2 (hold) = Fast Forward, L2 (hold) = Rewind
+        dynamic_cfg.push_str(
+            "input_player1_l2_btn = \"nul\"\n\
+             input_player1_r2_btn = \"nul\"\n\
+             input_hold_fast_forward_btn = \"7\"\n\
+             rewind_enable = \"true\"\n\
+             rewind_granularity = \"2\"\n\
+             input_rewind_btn = \"6\"\n",
+        );
+    } else {
+        dynamic_cfg.push_str("rewind_enable = \"false\"\n");
+    }
+    dynamic_cfg
+}
+
+pub(super) fn execute_retroarch_game(socket_path: &Path, game: &DiscoveredGame, lang: Language) {
+    let retroarch_bin = find_retroarch_binary();
+    let core_path = find_libretro_core(&game.core_so);
+    let override_cfg = std::env::var("YASUMU_RETROARCH_CFG")
+        .or_else(|_| std::env::var("QUOS_RETROARCH_CFG"))
+        .unwrap_or_else(|_| "/opt/yasumu/retroarch-override.cfg".to_string());
+
+    // Write dynamic RetroArch user_language + OSD font + per-system L2/R2 speed hotkeys
+    let lang_cfg_path = "/tmp/yasumu-lang.cfg";
+    let font_path = find_retroarch_ttf_font();
+    if let Some(ref fp) = font_path {
+        eprintln!("[yasumu-launcher] RetroArch OSD font: {}", fp.display());
+    }
+    let dynamic_cfg = build_dynamic_retroarch_cfg(&game.system_badge, lang, font_path.as_deref());
     let _ = fs::write(lang_cfg_path, dynamic_cfg);
 
     let mut cmd = Command::new(&retroarch_bin);
@@ -152,6 +182,35 @@ pub(super) fn execute_retroarch_game(socket_path: &Path, game: &DiscoveredGame, 
                 "[yasumu-launcher] failed to spawn RetroArch ({}): {}",
                 retroarch_bin, e
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_dynamic_retroarch_cfg_enables_l2_r2_speed_hotkeys_for_classic_systems() {
+        for sys in ["GB", "GBC", "GBA", "NES", "SNES", "MD", "SEGA", "PCE", "PICO8"] {
+            let cfg = build_dynamic_retroarch_cfg(sys, Language::En, None);
+            assert!(cfg.contains("input_hold_fast_forward_btn = \"7\""), "{}", sys);
+            assert!(cfg.contains("input_rewind_btn = \"6\""), "{}", sys);
+            assert!(cfg.contains("rewind_enable = \"true\""), "{}", sys);
+            assert!(cfg.contains("input_player1_l2_btn = \"nul\""), "{}", sys);
+            assert!(cfg.contains("input_player1_r2_btn = \"nul\""), "{}", sys);
+        }
+    }
+
+    #[test]
+    fn test_dynamic_retroarch_cfg_preserves_l2_r2_for_ps1_n64_nds() {
+        for sys in ["PS1", "N64", "NDS", "RETRO"] {
+            let cfg = build_dynamic_retroarch_cfg(sys, Language::En, None);
+            assert!(!cfg.contains("input_hold_fast_forward_btn"), "{}", sys);
+            assert!(!cfg.contains("input_rewind_btn"), "{}", sys);
+            assert!(!cfg.contains("input_player1_l2_btn"), "{}", sys);
+            assert!(!cfg.contains("input_player1_r2_btn"), "{}", sys);
+            assert!(cfg.contains("rewind_enable = \"false\""), "{}", sys);
         }
     }
 }
