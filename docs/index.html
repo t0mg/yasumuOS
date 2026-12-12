@@ -213,6 +213,98 @@
     color: var(--dim);
   }
 
+  /* In-game & Device Controls */
+  .controls-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(275px, 1fr));
+    gap: 14px;
+  }
+  .control-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .control-card h3 {
+    margin-bottom: 2px;
+  }
+  .combo {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-height: 28px;
+  }
+  .key {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    line-height: 1;
+    color: #F3F4F6;
+    background: #1E2433;
+    border: 1px solid #30384C;
+    box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.35);
+    user-select: none;
+  }
+  .key-round {
+    width: 26px;
+    height: 26px;
+    border-radius: 999px;
+    letter-spacing: 0;
+  }
+  .key-shoulder {
+    height: 24px;
+    min-width: 34px;
+    padding: 0 9px;
+    border-radius: 6px;
+  }
+  .key-pill {
+    height: 23px;
+    padding: 0 10px;
+    border-radius: 999px;
+    font-size: 0.68rem;
+  }
+  .key-icon {
+    height: 24px;
+    padding: 0 9px;
+    border-radius: 999px;
+    gap: 5px;
+    font-size: 0.68rem;
+  }
+  .key-icon svg {
+    width: 13px;
+    height: 13px;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .key-sep {
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--dim);
+  }
+  .key-mod {
+    font-family: var(--mono);
+    font-size: 0.65rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    padding: 3px 6px;
+    border-radius: 5px;
+    color: var(--orange);
+    background: rgba(255, 102, 0, 0.14);
+  }
+  .key-mod-amber {
+    color: var(--amber);
+    background: rgba(251, 191, 36, 0.14);
+  }
+
   footer {
     padding: 36px 0 48px;
     text-align: center;
@@ -324,6 +416,88 @@
           <li>Open <strong>System → Uninstall yasumuOS</strong> and confirm.</li>
         </ol>
         <p class="note">Restores the original muOS frontend and boot splash, removes yasumuOS, and reboots automatically. ROMs, saves, and box art stay intact.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="controls">
+    <h2>In-Game &amp; Device Controls</h2>
+    <div class="controls-grid">
+      <div class="card control-card">
+        <div class="combo" aria-label="Double-tap MENU">
+          <span class="key key-pill">MENU</span>
+          <span class="key-mod">×2</span>
+        </div>
+        <div>
+          <h3>Save &amp; Exit to Launcher</h3>
+          <p>Auto-saves your game state (resuming right where you left off next time) and returns to the launcher. Unlike Nintendo Switch, playtime does <strong>not</strong> count down while sitting on the launcher.</p>
+        </div>
+      </div>
+
+      <div class="card control-card">
+        <div class="combo" aria-label="Close lid or tap POWER">
+          <span class="key key-icon">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"/></svg>
+            LID
+          </span>
+          <span class="key-sep">/</span>
+          <span class="key key-pill">POWER</span>
+        </div>
+        <div>
+          <h3>Sleep &amp; Pause Quota</h3>
+          <p>Closing the lid (or tapping <strong>POWER</strong> on non-clamshell handhelds) puts the console to sleep and pauses the playtime countdown until you resume.</p>
+        </div>
+      </div>
+
+      <div class="card control-card">
+        <div class="combo" aria-label="MENU plus VOL+ or VOL-">
+          <span class="key key-pill">MENU</span>
+          <span class="key-sep">+</span>
+          <span class="key key-pill">VOL +</span>
+          <span class="key-sep">/</span>
+          <span class="key key-pill">VOL −</span>
+        </div>
+        <div>
+          <h3>Screen Brightness</h3>
+          <p>Hold <strong>MENU</strong> and press <strong>VOL +</strong> or <strong>VOL −</strong> to adjust backlight brightness in-game or in the launcher without exiting.</p>
+        </div>
+      </div>
+
+      <div class="card control-card">
+        <div class="combo" aria-label="Hold L2 to rewind or Hold R2 to fast forward">
+          <span class="key-mod key-mod-amber">HOLD</span>
+          <span class="key key-shoulder">L2</span>
+          <span class="key-sep">/</span>
+          <span class="key key-shoulder">R2</span>
+        </div>
+        <div>
+          <h3>Rewind &amp; Fast Forward</h3>
+          <p>Hold <strong>L2</strong> to rewind or <strong>R2</strong> to fast-forward on classic systems that don't use those triggers (GB, GBC, GBA, NES, SNES, Mega Drive, SMS/GG, PCE, PICO-8). All other RetroArch hotkeys stay locked.</p>
+        </div>
+      </div>
+
+      <div class="card control-card">
+        <div class="combo" aria-label="L2 plus R2 plus X">
+          <span class="key key-shoulder">L2</span>
+          <span class="key-sep">+</span>
+          <span class="key key-shoulder">R2</span>
+          <span class="key-sep">+</span>
+          <span class="key key-round">X</span>
+        </div>
+        <div>
+          <h3>Capture Screenshot</h3>
+          <p>Saves a screenshot of the current screen to the SD card. Browse, download, or delete captures anytime from the Web Portal under <strong>Games → Screenshots</strong>.</p>
+        </div>
+      </div>
+
+      <div class="card control-card">
+        <div class="combo" aria-label="SELECT from launcher or lock screen">
+          <span class="key key-pill">SELECT</span>
+        </div>
+        <div>
+          <h3>Parent Web Portal</h3>
+          <p>From the launcher or lock screen, press <strong>SELECT</strong> and enter your 4-digit PIN to open the Web Portal QR code on Home Wi-Fi or local hotspot.</p>
+        </div>
       </div>
     </div>
   </section>
