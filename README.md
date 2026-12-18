@@ -4,7 +4,7 @@
 
 **[yasumuOS Website & Docs](https://t0mg.github.io/yasumuOS/)** · **[Latest Release](https://github.com/t0mg/yasumuOS/releases/latest)**
 
-Built for **640×480 Wi-Fi handhelds** running **[MustardOS (muOS)](https://muos.dev/)** (Anbernic H700 family: RG35XXSP, RG35XX Plus, RG35XX H, RG40XX H, RG40XX V — tested on RG35XXSP). *yasumu* (休む) — take a break.
+Built for **Wi-Fi handhelds** running **[MustardOS (muOS)](https://muos.dev/)**: Anbernic RG35XXSP, RG35XX Plus / H / Pro, RG40XX H / V, RG34XX / SP, RG CubeXX, TrimUI Smart Pro, TrimUI Brick - tested on RG35XXSP. *yasumu* (休む) = take a break.
 
 | Launcher | Time's Up | Web Portal (On-Device QR) |
 | :---: | :---: | :---: |
@@ -26,7 +26,7 @@ Built for **640×480 Wi-Fi handhelds** running **[MustardOS (muOS)](https://muos
 
 ## Install
 
-Requires **MustardOS (muOS 2606.0+)** on a compatible 640×480 Wi-Fi ARM64 handheld (tested on Anbernic RG35XXSP).
+Requires **MustardOS (muOS 2606.0+)** on a compatible Wi-Fi ARM64 handheld (tested on Anbernic RG35XXSP).
 
 1. Download `yasumuOS.muxapp` from [Releases](https://github.com/t0mg/yasumuOS/releases/latest) and copy it to `ARCHIVE/` on your SD card.
 2. On the handheld, open **Archive Manager** and extract `yasumuOS.muxapp`.

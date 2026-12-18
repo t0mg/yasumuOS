@@ -24,6 +24,7 @@ pub const SDL_QUIT: u32 = 0x100;
 pub const SDL_KEYDOWN: u32 = 0x300;
 pub const SDL_JOYHATMOTION: u32 = 0x602;
 pub const SDL_JOYBUTTONDOWN: u32 = 0x603;
+pub const SDL_CONTROLLERAXISMOTION: u32 = 0x650;
 pub const SDL_CONTROLLERBUTTONDOWN: u32 = 0x651;
 
 // SDL_Keycode constants
@@ -56,6 +57,9 @@ pub const SDL_CONTROLLER_BUTTON_DPAD_UP: u8 = 11;
 pub const SDL_CONTROLLER_BUTTON_DPAD_DOWN: u8 = 12;
 pub const SDL_CONTROLLER_BUTTON_DPAD_LEFT: u8 = 13;
 pub const SDL_CONTROLLER_BUTTON_DPAD_RIGHT: u8 = 14;
+
+pub const SDL_CONTROLLER_AXIS_LEFTX: u8 = 0;
+pub const SDL_CONTROLLER_AXIS_LEFTY: u8 = 1;
 
 pub const SDL_HAT_UP: u8 = 0x01;
 pub const SDL_HAT_RIGHT: u8 = 0x02;
@@ -97,6 +101,14 @@ impl SDL_Event {
 
     pub fn controller_button(&self) -> u8 {
         self.bytes[12]
+    }
+
+    pub fn controller_axis(&self) -> u8 {
+        self.bytes[12]
+    }
+
+    pub fn controller_axis_value(&self) -> i16 {
+        i16::from_ne_bytes([self.bytes[16], self.bytes[17]])
     }
 
     pub fn joy_hat_value(&self) -> u8 {
@@ -161,6 +173,7 @@ extern "C" {
     pub fn SDL_PollEvent(event: *mut SDL_Event) -> c_int;
     pub fn SDL_Delay(ms: u32);
     pub fn SDL_NumJoysticks() -> c_int;
+    pub fn SDL_JoystickNameForIndex(device_index: c_int) -> *const c_char;
     pub fn SDL_IsGameController(joystick_index: c_int) -> c_int;
     pub fn SDL_GameControllerOpen(joystick_index: c_int) -> *mut c_void;
     pub fn SDL_GameControllerAddMapping(mapping_string: *const c_char) -> c_int;
@@ -188,41 +201,76 @@ pub struct SdlCanvas {
     pub has_game_controller: bool,
 }
 
-fn load_controller_mappings() {
-    // Built-in RG35XXSP / MustardOS `muOS-Keys` mapping
-    let builtin_mappings = [
-        "060000006d750000090700006f730000,muOS-Keys,a:b2,b:b3,x:b4,y:b5,leftshoulder:b6,rightshoulder:b7,lefttrigger:b8,righttrigger:b9,guide:b12,start:b11,back:b10,dpup:h0.1,dpleft:h0.8,dpright:h0.2,dpdown:h0.4,leftx:a0,lefty:a1,platform:Linux,",
-    ];
-    for m in builtin_mappings {
-        if let Ok(cm) = CString::new(m) {
+fn add_sdl_mappings_from_str(contents: &str) {
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Ok(cm) = CString::new(trimmed) {
             unsafe {
                 let _ = SDL_GameControllerAddMapping(cm.as_ptr());
             }
         }
     }
+}
 
-    // Also load MustardOS's runtime gamecontrollerdb.txt if present
-    let db_paths = [
-        "/usr/lib/gamecontrollerdb.txt",
-        "/usr/share/gamecontrollerdb.txt",
-        "/opt/muos/device/control/gamecontrollerdb/retro.txt",
-        "/opt/muos/device/control/gamecontrollerdb/modern.txt",
-        "/opt/muos/share/info/gamecontrollerdb/retro.txt",
+fn active_muos_button_layout() -> &'static str {
+    let swapped = std::fs::read_to_string("/opt/muos/config/settings/advanced/swap")
+        .ok()
+        .map(|s| s.trim() == "1")
+        .unwrap_or(false);
+    if swapped {
+        "modern.txt"
+    } else {
+        "retro.txt"
+    }
+}
+
+fn load_controller_mappings() {
+    // Load lowest-to-highest priority so more specific device mappings win in SDL2.
+    // 1. Built-in RG35XXSP / MustardOS `muOS-Keys` fallback
+    let builtin_mappings = [
+        "060000006d750000090700006f730000,muOS-Keys,a:b2,b:b3,x:b4,y:b5,leftshoulder:b6,rightshoulder:b7,lefttrigger:b8,righttrigger:b9,guide:b12,start:b11,back:b10,dpup:h0.1,dpleft:h0.8,dpright:h0.2,dpdown:h0.4,leftx:a0,lefty:a1,platform:Linux,",
     ];
-    for p in db_paths {
+    for m in builtin_mappings {
+        add_sdl_mappings_from_str(m);
+    }
+
+    // 2. System-wide SDL gamecontrollerdb
+    for p in [
+        "/usr/share/gamecontrollerdb.txt",
+        "/usr/lib/gamecontrollerdb.txt",
+    ] {
         if let Ok(contents) = std::fs::read_to_string(p) {
-            for line in contents.lines() {
-                let trimmed = line.trim();
-                if trimmed.is_empty() || trimmed.starts_with('#') {
-                    continue;
-                }
-                if let Ok(cm) = CString::new(trimmed) {
-                    unsafe {
-                        let _ = SDL_GameControllerAddMapping(cm.as_ptr());
-                    }
-                }
-            }
+            add_sdl_mappings_from_str(&contents);
         }
+    }
+
+    // 3. MustardOS device-specific board sdl_map & gamecontrollerdb matching active retro/modern layout
+    //    (never load modern.txt unconditionally over retro.txt)
+    if let Ok(board_map) = std::fs::read_to_string("/opt/muos/device/config/board/sdl_map") {
+        add_sdl_mappings_from_str(&board_map);
+    }
+    let layout_file = active_muos_button_layout();
+    for dir in [
+        "/opt/muos/share/info/gamecontrollerdb",
+        "/opt/muos/device/control/gamecontrollerdb",
+    ] {
+        let path = format!("{}/{}", dir, layout_file);
+        if let Ok(contents) = std::fs::read_to_string(&path) {
+            add_sdl_mappings_from_str(&contents);
+        }
+    }
+
+    // 4. Explicit environment overrides (SDL_GAMECONTROLLERCONFIG_FILE / SDL_GAMECONTROLLERCONFIG)
+    if let Ok(env_file) = std::env::var("SDL_GAMECONTROLLERCONFIG_FILE") {
+        if let Ok(contents) = std::fs::read_to_string(env_file.trim()) {
+            add_sdl_mappings_from_str(&contents);
+        }
+    }
+    if let Ok(env_cfg) = std::env::var("SDL_GAMECONTROLLERCONFIG") {
+        add_sdl_mappings_from_str(&env_cfg);
     }
 }
 
@@ -238,13 +286,22 @@ impl SdlCanvas {
 
             load_controller_mappings();
 
-            // Open any connected game controllers / joysticks (e.g. RG35XXSP muOS-Keys)
+            // Open any connected game controllers / joysticks (e.g. RG35XXSP muOS-Keys, TrimUI)
             let mut has_game_controller = false;
             let num_joy = SDL_NumJoysticks();
             eprintln!("[yasumu-launcher] SDL_NumJoysticks={}", num_joy);
             for i in 0..num_joy {
+                let name_ptr = SDL_JoystickNameForIndex(i);
+                let joy_name = if name_ptr.is_null() {
+                    "unknown".to_string()
+                } else {
+                    CStr::from_ptr(name_ptr).to_string_lossy().into_owned()
+                };
                 let is_gc = SDL_IsGameController(i) != 0;
-                eprintln!("[yasumu-launcher] joystick[{}] is_game_controller={}", i, is_gc);
+                eprintln!(
+                    "[yasumu-launcher] joystick[{}] name={:?} is_game_controller={}",
+                    i, joy_name, is_gc
+                );
                 if is_gc {
                     if !SDL_GameControllerOpen(i).is_null() {
                         has_game_controller = true;

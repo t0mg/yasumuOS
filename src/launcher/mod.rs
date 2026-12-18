@@ -1,3 +1,4 @@
+pub mod input_profile;
 mod render;
 mod retroarch_exec;
 
@@ -437,7 +438,52 @@ impl LauncherApp {
 
 }
 
-pub fn poll_input_action(has_game_controller: bool) -> Option<InputAction> {
+/// Tracks left-stick tilt state with deadzone hysteresis so stick navigation emits one crisp
+/// directional step per push without jittery double-firing.
+#[derive(Debug, Default)]
+pub struct AnalogStickState {
+    x_dir: i8, // -1 = left, 0 = neutral, 1 = right
+    y_dir: i8, // -1 = up,   0 = neutral, 1 = down
+}
+
+impl AnalogStickState {
+    const ENGAGE_THRESHOLD: i16 = 18_000;
+    const RELEASE_THRESHOLD: i16 = 9_000;
+
+    pub fn update_axis(&mut self, axis: u8, value: i16) -> Option<InputAction> {
+        match axis {
+            SDL_CONTROLLER_AXIS_LEFTX => {
+                if value <= -Self::ENGAGE_THRESHOLD && self.x_dir != -1 {
+                    self.x_dir = -1;
+                    return Some(InputAction::Left);
+                } else if value >= Self::ENGAGE_THRESHOLD && self.x_dir != 1 {
+                    self.x_dir = 1;
+                    return Some(InputAction::Right);
+                } else if value.abs() <= Self::RELEASE_THRESHOLD {
+                    self.x_dir = 0;
+                }
+            }
+            SDL_CONTROLLER_AXIS_LEFTY => {
+                if value <= -Self::ENGAGE_THRESHOLD && self.y_dir != -1 {
+                    self.y_dir = -1;
+                    return Some(InputAction::Up);
+                } else if value >= Self::ENGAGE_THRESHOLD && self.y_dir != 1 {
+                    self.y_dir = 1;
+                    return Some(InputAction::Down);
+                } else if value.abs() <= Self::RELEASE_THRESHOLD {
+                    self.y_dir = 0;
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+pub fn poll_input_action(
+    has_game_controller: bool,
+    stick: &mut AnalogStickState,
+) -> Option<InputAction> {
     let mut ev = SDL_Event { bytes: [0u8; 64] };
     while unsafe { SDL_PollEvent(&mut ev) } != 0 {
         match ev.event_type() {
@@ -480,6 +526,13 @@ pub fn poll_input_action(has_game_controller: bool) -> Option<InputAction> {
                         return Some(InputAction::ParentSelect)
                     }
                     _ => {}
+                }
+            }
+            SDL_CONTROLLERAXISMOTION => {
+                if let Some(act) =
+                    stick.update_axis(ev.controller_axis(), ev.controller_axis_value())
+                {
+                    return Some(act);
                 }
             }
             SDL_JOYHATMOTION if !has_game_controller => {
@@ -557,6 +610,7 @@ pub fn run_launcher_with_size(
         // Scope `canvas` so SDL2 releases DRM/KMS & Mali framebuffer before spawning RetroArch
         {
             let canvas = SdlCanvas::new("yasumuOS Launcher", screen_w as i32, screen_h as i32)?;
+            let mut stick = AnalogStickState::default();
             let mut frame_counter = 0u32;
             let mut dirty = true;
             while !app.should_exit && app.pending_game.is_none() {
@@ -567,7 +621,7 @@ pub fn run_launcher_with_size(
                 if !cooling_down {
                     app.input_cooldown_until = None;
                 }
-                while let Some(action) = poll_input_action(canvas.has_game_controller) {
+                while let Some(action) = poll_input_action(canvas.has_game_controller, &mut stick) {
                     if cooling_down && action != InputAction::QuitApp {
                         continue;
                     }
@@ -681,4 +735,47 @@ fn run_launcher_script(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_analog_stick_deadzone_and_hysteresis() {
+        let mut stick = AnalogStickState::default();
+        // Inside deadzone: no action
+        assert_eq!(stick.update_axis(SDL_CONTROLLER_AXIS_LEFTY, 5_000), None);
+        assert_eq!(stick.update_axis(SDL_CONTROLLER_AXIS_LEFTY, 17_999), None);
+
+        // Push down past threshold -> fires once, holds without double-firing
+        assert_eq!(
+            stick.update_axis(SDL_CONTROLLER_AXIS_LEFTY, 22_000),
+            Some(InputAction::Down)
+        );
+        assert_eq!(stick.update_axis(SDL_CONTROLLER_AXIS_LEFTY, 30_000), None);
+        // Partial release above hysteresis threshold -> still held
+        assert_eq!(stick.update_axis(SDL_CONTROLLER_AXIS_LEFTY, 12_000), None);
+        assert_eq!(stick.update_axis(SDL_CONTROLLER_AXIS_LEFTY, 25_000), None);
+        // Return to neutral -> re-arms
+        assert_eq!(stick.update_axis(SDL_CONTROLLER_AXIS_LEFTY, 4_000), None);
+        assert_eq!(
+            stick.update_axis(SDL_CONTROLLER_AXIS_LEFTY, 20_000),
+            Some(InputAction::Down)
+        );
+        // Direct snap to opposite direction -> fires immediately
+        assert_eq!(
+            stick.update_axis(SDL_CONTROLLER_AXIS_LEFTY, -24_000),
+            Some(InputAction::Up)
+        );
+        // X axis works independently
+        assert_eq!(
+            stick.update_axis(SDL_CONTROLLER_AXIS_LEFTX, -20_000),
+            Some(InputAction::Left)
+        );
+        assert_eq!(
+            stick.update_axis(SDL_CONTROLLER_AXIS_LEFTX, 20_000),
+            Some(InputAction::Right)
+        );
+    }
 }

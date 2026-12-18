@@ -1,3 +1,6 @@
+use super::input_profile::{
+    detect_live_joystick, resolve_device_input_profile, DeviceInputProfile,
+};
 use crate::i18n::Language;
 use crate::ipc::{send_ipc_request, IpcRequest};
 use crate::roms::DiscoveredGame;
@@ -105,6 +108,7 @@ fn build_dynamic_retroarch_cfg(
     lang: Language,
     font_path: Option<&Path>,
     screen_height: u32,
+    input_profile: &DeviceInputProfile,
 ) -> String {
     let base_font_size: f32 = match system_badge {
         "GB" | "GBC" => 27.0,
@@ -121,19 +125,19 @@ fn build_dynamic_retroarch_cfg(
     if let Some(font_path) = font_path {
         dynamic_cfg.push_str(&format!("video_font_path = \"{}\"\n", font_path.display()));
     }
-    if supports_trigger_speed_hotkeys(system_badge) {
-        // Free L2/R2 from core inputs and map R2 (hold) = Fast Forward, L2 (hold) = Rewind
-        dynamic_cfg.push_str(
-            "input_player1_l2_btn = \"nul\"\n\
-             input_player1_r2_btn = \"nul\"\n\
-             input_hold_fast_forward_btn = \"7\"\n\
-             rewind_enable = \"true\"\n\
-             rewind_granularity = \"2\"\n\
-             input_rewind_btn = \"6\"\n",
-        );
-    } else {
-        dynamic_cfg.push_str("rewind_enable = \"false\"\n");
+
+    // Prefer muOS's unified /run/muos/storage/save/{state,file} symlinks when available
+    // (supports SD2 / union storage across all muOS devices)
+    if Path::new("/run/muos/storage/save/state").is_dir() {
+        dynamic_cfg.push_str("savestate_directory = \"/run/muos/storage/save/state\"\n");
     }
+    if Path::new("/run/muos/storage/save/file").is_dir() {
+        dynamic_cfg.push_str("savefile_directory = \"/run/muos/storage/save/file\"\n");
+    }
+
+    dynamic_cfg.push_str(&input_profile.emit_retroarch_cfg(supports_trigger_speed_hotkeys(
+        system_badge,
+    )));
     dynamic_cfg
 }
 
@@ -149,7 +153,24 @@ pub(super) fn execute_retroarch_game(
         .or_else(|_| std::env::var("QUOS_RETROARCH_CFG"))
         .unwrap_or_else(|_| "/opt/yasumu/retroarch-override.cfg".to_string());
 
-    // Write dynamic RetroArch user_language + OSD font + per-system L2/R2 speed hotkeys
+    let input_profile = resolve_device_input_profile();
+    if let Some(joy) = detect_live_joystick() {
+        eprintln!(
+            "[yasumu-launcher] live joystick: js{} name={:?} vid={:?} pid={:?}",
+            joy.index, joy.name, joy.vendor_id, joy.product_id
+        );
+    }
+    eprintln!(
+        "[yasumu-launcher] RetroArch input profile: source={} driver={}/{} menu={:?} l2={:?} r2={:?}",
+        input_profile.source,
+        input_profile.input_driver,
+        input_profile.joypad_driver,
+        input_profile.menu,
+        input_profile.l2,
+        input_profile.r2
+    );
+
+    // Write dynamic RetroArch user_language + OSD font + resolved device controls & L2/R2 speed hotkeys
     let lang_cfg_path = "/tmp/yasumu-lang.cfg";
     let font_path = find_retroarch_ttf_font();
     if let Some(ref fp) = font_path {
@@ -160,6 +181,7 @@ pub(super) fn execute_retroarch_game(
         lang,
         font_path.as_deref(),
         screen_height,
+        &input_profile,
     );
     let _ = fs::write(lang_cfg_path, dynamic_cfg);
 
@@ -205,8 +227,9 @@ mod tests {
 
     #[test]
     fn test_dynamic_retroarch_cfg_enables_l2_r2_speed_hotkeys_for_classic_systems() {
+        let profile = DeviceInputProfile::muos_keys_h700();
         for sys in ["GB", "GBC", "GBA", "NES", "SNES", "MD", "SEGA", "PCE", "PICO8"] {
-            let cfg = build_dynamic_retroarch_cfg(sys, Language::En, None, 480);
+            let cfg = build_dynamic_retroarch_cfg(sys, Language::En, None, 480, &profile);
             assert!(cfg.contains("input_hold_fast_forward_btn = \"7\""), "{}", sys);
             assert!(cfg.contains("input_rewind_btn = \"6\""), "{}", sys);
             assert!(cfg.contains("rewind_enable = \"true\""), "{}", sys);
@@ -217,28 +240,33 @@ mod tests {
 
     #[test]
     fn test_dynamic_retroarch_cfg_preserves_l2_r2_for_ps1_n64_nds() {
+        let profile = DeviceInputProfile::muos_keys_h700();
         for sys in ["PS1", "N64", "NDS", "RETRO"] {
-            let cfg = build_dynamic_retroarch_cfg(sys, Language::En, None, 480);
-            assert!(!cfg.contains("input_hold_fast_forward_btn"), "{}", sys);
-            assert!(!cfg.contains("input_rewind_btn"), "{}", sys);
-            assert!(!cfg.contains("input_player1_l2_btn"), "{}", sys);
-            assert!(!cfg.contains("input_player1_r2_btn"), "{}", sys);
+            let cfg = build_dynamic_retroarch_cfg(sys, Language::En, None, 480, &profile);
+            assert!(cfg.contains("input_hold_fast_forward_btn = \"nul\""), "{}", sys);
+            assert!(cfg.contains("input_rewind_btn = \"nul\""), "{}", sys);
+            assert!(cfg.contains("input_player1_l2_btn = \"6\""), "{}", sys);
+            assert!(cfg.contains("input_player1_r2_btn = \"7\""), "{}", sys);
             assert!(cfg.contains("rewind_enable = \"false\""), "{}", sys);
         }
     }
 
     #[test]
     fn test_dynamic_retroarch_cfg_scales_osd_font_with_resolution() {
-        let cfg_480 = build_dynamic_retroarch_cfg("GBA", Language::En, None, 480);
+        let profile = DeviceInputProfile::muos_keys_h700();
+        let cfg_480 = build_dynamic_retroarch_cfg("GBA", Language::En, None, 480, &profile);
         assert!(cfg_480.contains("video_font_size = \"30.000000\""));
 
-        let cfg_720 = build_dynamic_retroarch_cfg("GBA", Language::En, None, 720);
+        let cfg_720 = build_dynamic_retroarch_cfg("GBA", Language::En, None, 720, &profile);
         assert!(cfg_720.contains("video_font_size = \"45.000000\""));
 
-        let cfg_768 = build_dynamic_retroarch_cfg("SNES", Language::En, None, 768);
-        assert!(cfg_768.contains("video_font_size = \"67.200005\"") || cfg_768.contains("video_font_size = \"67.200000\""));
+        let cfg_768 = build_dynamic_retroarch_cfg("SNES", Language::En, None, 768, &profile);
+        assert!(
+            cfg_768.contains("video_font_size = \"67.200005\"")
+                || cfg_768.contains("video_font_size = \"67.200000\"")
+        );
 
-        let cfg_1080 = build_dynamic_retroarch_cfg("GBA", Language::En, None, 1080);
+        let cfg_1080 = build_dynamic_retroarch_cfg("GBA", Language::En, None, 1080, &profile);
         assert!(cfg_1080.contains("video_font_size = \"67.500000\""));
     }
 }
