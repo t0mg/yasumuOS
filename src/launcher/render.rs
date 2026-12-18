@@ -6,9 +6,98 @@ use crate::ui_renderer::{
     SIGNAL_ORANGE, SURFACE_KEYCAP, SURFACE_MATTE, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct GameListLayout {
+    pub list_x: f32,
+    pub list_w: f32,
+    pub list_top: f32,
+    pub row_h: f32,
+    pub row_step: f32,
+    pub visible_rows: usize,
+    pub max_title_w: f32,
+    pub right_cx: f32,
+    pub box_w: f32,
+    pub box_h: f32,
+    pub box_y: f32,
+    pub art_size_with_countdown: f32,
+    pub art_y_with_countdown: f32,
+    pub art_size_no_countdown: f32,
+    pub art_y_no_countdown: f32,
+    pub y_bar: f32,
+    pub edge_margin_x: f32,
+}
+
+impl GameListLayout {
+    pub fn compute(vw: f32, vh: f32) -> Self {
+        let extra_w = (vw - 640.0).max(0.0);
+        let extra_h = (vh - 480.0).max(0.0);
+        let edge_margin_x = 28.0 + (extra_w * 0.06).min(16.0);
+        let list_x = 24.0 + (extra_w * 0.06).min(16.0);
+        let list_top = 78.0;
+        let row_h = 48.0;
+        let row_step = 54.0;
+        let y_bar = vh - 38.0;
+
+        let visible_rows = (((y_bar - 26.0) - list_top + 6.0) / row_step)
+            .floor()
+            .max(4.0) as usize;
+
+        // Keep the top of the countdown pill flush with the top game row and match pill & cover widths
+        let box_h = 72.0;
+        let box_y = list_top;
+        let art_y_with_countdown = box_y + box_h + 20.0;
+        let max_art_h_with_countdown = ((y_bar - 34.0) - art_y_with_countdown).max(120.0);
+        let art_size_with_countdown = (204.0 + (extra_w * 0.08).min(16.0))
+            .min(max_art_h_with_countdown);
+        let box_w = art_size_with_countdown;
+
+        // Align the right showcase edge cleanly with the top-bar battery & bottom-bar SELECT margin
+        let box_right = vw - edge_margin_x - 4.0;
+        let box_left = box_right - box_w;
+        let right_cx = (box_left + box_right) * 0.5;
+
+        let gutter = 32.0 + (extra_w * 0.06).min(12.0);
+        let list_w = (box_left - gutter - list_x).clamp(280.0, 520.0);
+        let max_title_w = list_w - 28.0;
+
+        let max_art_h_no_countdown = ((y_bar - 36.0) - list_top).max(140.0);
+        let art_size_no_countdown = (216.0
+            + (extra_w * 0.10).min(24.0)
+            + (extra_h * 0.08).min(16.0))
+        .min(max_art_h_no_countdown)
+        .min(box_w + 24.0);
+        let art_y_no_countdown =
+            list_top + (((y_bar - 38.0) - list_top - art_size_no_countdown) * 0.5).max(0.0);
+
+        Self {
+            list_x,
+            list_w,
+            list_top,
+            row_h,
+            row_step,
+            visible_rows,
+            max_title_w,
+            right_cx,
+            box_w,
+            box_h,
+            box_y,
+            art_size_with_countdown,
+            art_y_with_countdown,
+            art_size_no_countdown,
+            art_y_no_countdown,
+            y_bar,
+            edge_margin_x,
+        }
+    }
+}
+
 impl LauncherApp {
     pub(super) fn render_game_list(&mut self) {
         let tr = self.tr();
+        let vw = self.ui.logical_width();
+        let vh = self.ui.logical_height();
+        let layout = GameListLayout::compute(vw, vh);
+
         // When the quota system is turned off, display nothing so we don't draw attention to it.
         let has_countdown =
             self.status.quota_enabled && self.status.effective_remaining_seconds < u64::MAX;
@@ -19,19 +108,19 @@ impl LauncherApp {
 
         // Left column: flush vertical game list — larger handheld-friendly typography, no platform clutter
         let total_items = self.total_list_items();
-        let visible_rows = 6usize;
+        let visible_rows = layout.visible_rows;
         let start_idx = if self.selected_index >= visible_rows {
             self.selected_index + 1 - visible_rows
         } else {
             0
         };
 
-        let list_x = 24.0f32;
-        let list_w = 348.0f32;
-        let row_h = 48.0f32;
-        let row_step = 54.0f32;
-        let list_top = 78.0f32;
-        let max_title_w = list_w - 28.0;
+        let list_x = layout.list_x;
+        let list_w = layout.list_w;
+        let row_h = layout.row_h;
+        let row_step = layout.row_step;
+        let list_top = layout.list_top;
+        let max_title_w = layout.max_title_w;
 
         for row in 0..visible_rows {
             let item_idx = start_idx + row;
@@ -153,14 +242,14 @@ impl LauncherApp {
         }
 
         // Right column: prominent top-right time counter (when active) + clean cover/cartridge below (zero redundant text)
-        let right_cx = 506.0f32;
+        let right_cx = layout.right_cx;
         if has_countdown {
             let rem_mins = (self.status.effective_remaining_seconds + 59) / 60;
             let timer_str = format!("{} min", rem_mins);
-            let box_w = 204.0f32;
-            let box_h = 72.0f32;
+            let box_w = layout.box_w;
+            let box_h = layout.box_h;
             let box_x = right_cx - box_w * 0.5;
-            let box_y = list_top;
+            let box_y = layout.box_y;
             self.ui
                 .fill_rounded_rect(box_x, box_y, box_w, box_h, 14.0, SURFACE_MATTE, 255);
             self.ui.draw_text_centered(
@@ -176,9 +265,9 @@ impl LauncherApp {
 
         if let Some(selected_game) = self.status.allowed_games.get(self.selected_index).cloned() {
             let (art_size, art_y) = if has_countdown {
-                (204.0f32, 170.0f32)
+                (layout.art_size_with_countdown, layout.art_y_with_countdown)
             } else {
-                (216.0f32, 126.0f32)
+                (layout.art_size_no_countdown, layout.art_y_no_countdown)
             };
             let art_x = right_cx - art_size * 0.5;
 
@@ -220,7 +309,11 @@ impl LauncherApp {
                 }
             }
         } else if self.status.allowed_games.is_empty() {
-            let cy = if has_countdown { 250.0 } else { 224.0 };
+            let cy = if has_countdown {
+                layout.art_y_with_countdown + layout.art_size_with_countdown * 0.39
+            } else {
+                layout.art_y_no_countdown + layout.art_size_no_countdown * 0.45
+            };
             self.ui.draw_text_centered(
                 tr.no_games_title,
                 right_cx,
@@ -236,7 +329,11 @@ impl LauncherApp {
                 self.ui.draw_text_centered(&l2, right_cx, cy + 58.0, FontKind::SansRegular, 16.5, 0.01, TEXT_MUTED);
             }
         } else {
-            let cy = if has_countdown { 250.0 } else { 224.0 };
+            let cy = if has_countdown {
+                layout.art_y_with_countdown + layout.art_size_with_countdown * 0.39
+            } else {
+                layout.art_y_no_countdown + layout.art_size_no_countdown * 0.45
+            };
             self.ui.draw_text_centered(
                 tr.power_off_row,
                 right_cx,
@@ -259,23 +356,27 @@ impl LauncherApp {
         } else {
             tr.key_confirm
         };
-        let y_bar = 442.0f32;
-        self.ui.draw_keycap_pair(28.0, y_bar, "A", action_verb);
+        let y_bar = layout.y_bar;
+        self.ui.draw_keycap_pair(layout.edge_margin_x, y_bar, "A", action_verb);
         let right_w = self.ui.measure_keycap_pair("SELECT", tr.key_parent);
         self.ui
-            .draw_keycap_pair(640.0 - 28.0 - right_w, y_bar, "SELECT", tr.key_parent);
+            .draw_keycap_pair(vw - layout.edge_margin_x - right_w, y_bar, "SELECT", tr.key_parent);
     }
 
     pub(super) fn render_power_off_confirm(&mut self) {
         let tr = self.tr();
+        let cx = self.ui.logical_width() * 0.5;
+        let cy = self.ui.logical_height() * 0.5;
+        let y_bar = self.ui.logical_height() - 40.0;
+
         self.ui.draw_ambient_bg(SIGNAL_ORANGE, 0.18);
         self.ui
             .draw_top_bar(None, self.status.battery_percent, self.status.battery_charging);
 
         self.ui.draw_text_centered(
             tr.power_off_title,
-            320.0,
-            210.0,
+            cx,
+            cy - 30.0,
             FontKind::SansExtraBold,
             42.0,
             0.05,
@@ -283,8 +384,8 @@ impl LauncherApp {
         );
         self.ui.draw_text_centered(
             tr.power_off_confirm_q,
-            320.0,
-            258.0,
+            cx,
+            cy + 18.0,
             FontKind::SansRegular,
             21.0,
             0.01,
@@ -293,8 +394,8 @@ impl LauncherApp {
         let (tip1, tip2) = wrap_title_two_lines(tr.power_off_sleep_tip, 40);
         self.ui.draw_text_centered(
             &tip1,
-            320.0,
-            296.0,
+            cx,
+            cy + 56.0,
             FontKind::SansRegular,
             17.0,
             0.01,
@@ -303,8 +404,8 @@ impl LauncherApp {
         if !tip2.is_empty() {
             self.ui.draw_text_centered(
                 &tip2,
-                320.0,
-                322.0,
+                cx,
+                cy + 82.0,
                 FontKind::SansRegular,
                 17.0,
                 0.01,
@@ -314,19 +415,21 @@ impl LauncherApp {
 
         self.ui.draw_keycap_row_centered(
             &[("A", tr.power_off_row), ("B", tr.key_cancel)],
-            440.0,
+            y_bar,
             44.0,
         );
     }
 
     pub(super) fn render_shutdown_screen(&mut self) {
         let tr = self.tr();
+        let cx = self.ui.logical_width() * 0.5;
+        let cy = self.ui.logical_height() * 0.5;
         // Matches bootlogo.bmp (Y emblem + yasu in Signal Orange + muOS in Amber Gold)
         self.ui.render_splash_screen("yasumuOS");
         self.ui.draw_text_centered(
             tr.shutting_down_sub,
-            320.0,
-            348.0,
+            cx,
+            cy + 108.0,
             FontKind::SansRegular,
             19.0,
             0.02,
@@ -336,6 +439,10 @@ impl LauncherApp {
 
     pub(super) fn render_lock_screen(&mut self) {
         let tr = self.tr();
+        let cx = self.ui.logical_width() * 0.5;
+        let cy = self.ui.logical_height() * 0.5;
+        let y_bar = self.ui.logical_height() - 40.0;
+
         let (accent, title, subtitle, left_verb) = match &self.status.lock_status {
             LockStatus::QuotaReached => (
                 SIGNAL_ORANGE,
@@ -367,8 +474,8 @@ impl LauncherApp {
         let title_size = if title.chars().count() > 14 { 40.0 } else { 46.0 };
         self.ui.draw_text_centered(
             &title,
-            320.0,
-            230.0,
+            cx,
+            cy - 10.0,
             FontKind::SansExtraBold,
             title_size,
             0.05,
@@ -376,8 +483,8 @@ impl LauncherApp {
         );
         self.ui.draw_text_centered(
             &subtitle,
-            320.0,
-            278.0,
+            cx,
+            cy + 38.0,
             FontKind::SansRegular,
             21.5,
             0.01,
@@ -387,13 +494,18 @@ impl LauncherApp {
         // Flush bottom hardware button prompts: Unlock (A) and Power Off (X)
         self.ui.draw_keycap_row_centered(
             &[("A", left_verb), ("X", tr.power_off_row)],
-            440.0,
+            y_bar,
             40.0,
         );
     }
 
     pub(super) fn render_pin_tumbler(&mut self, digits: [u8; 4], cursor: usize, error_msg: Option<&str>) {
         let tr = self.tr();
+        let vw = self.ui.logical_width();
+        let cx = vw * 0.5;
+        let cy = self.ui.logical_height() * 0.5;
+        let y_bar = self.ui.logical_height() - 40.0;
+
         let is_cooldown = self.status.pin_lockout_remaining_seconds > 0;
         let is_error = is_cooldown || error_msg.is_some();
 
@@ -409,8 +521,8 @@ impl LauncherApp {
 
         self.ui.draw_text_centered(
             title,
-            320.0,
-            138.0,
+            cx,
+            cy - 102.0,
             FontKind::SansExtraBold,
             34.0,
             0.05,
@@ -422,8 +534,8 @@ impl LauncherApp {
         let box_h = 92.0f32;
         let gap = 20.0f32;
         let total_w = box_w * 4.0 + gap * 3.0;
-        let start_x = (640.0 - total_w) * 0.5;
-        let box_y = 188.0f32;
+        let start_x = (vw - total_w) * 0.5;
+        let box_y = cy - 52.0;
 
         for (i, &digit) in digits.iter().enumerate() {
             let bx = start_x + (i as f32) * (box_w + gap);
@@ -439,18 +551,18 @@ impl LauncherApp {
                 self.ui
                     .stroke_rounded_rect(bx, box_y, box_w, box_h, 14.0, 3.2, accent, 255);
                 // Crisp vector ▲ and ▼ carets above & below active tumbler
-                let cx = bx + box_w * 0.5;
+                let tcx = bx + box_w * 0.5;
                 self.ui.fill_triangle(
-                    (cx, box_y - 16.0),
-                    (cx - 9.0, box_y - 5.0),
-                    (cx + 9.0, box_y - 5.0),
+                    (tcx, box_y - 16.0),
+                    (tcx - 9.0, box_y - 5.0),
+                    (tcx + 9.0, box_y - 5.0),
                     accent,
                     255,
                 );
                 self.ui.fill_triangle(
-                    (cx, box_y + box_h + 16.0),
-                    (cx - 9.0, box_y + box_h + 5.0),
-                    (cx + 9.0, box_y + box_h + 5.0),
+                    (tcx, box_y + box_h + 16.0),
+                    (tcx - 9.0, box_y + box_h + 5.0),
+                    (tcx + 9.0, box_y + box_h + 5.0),
                     accent,
                     255,
                 );
@@ -486,8 +598,8 @@ impl LauncherApp {
             );
             self.ui.draw_text_centered(
                 &msg,
-                320.0,
-                336.0,
+                cx,
+                cy + 96.0,
                 FontKind::SansRegular,
                 18.5,
                 0.01,
@@ -496,8 +608,8 @@ impl LauncherApp {
         } else if let Some(err) = error_msg {
             self.ui.draw_text_centered(
                 err,
-                320.0,
-                336.0,
+                cx,
+                cy + 96.0,
                 FontKind::SansRegular,
                 18.5,
                 0.01,
@@ -512,13 +624,20 @@ impl LauncherApp {
                 ("A", tr.key_confirm),
                 ("B", tr.key_back),
             ],
-            440.0,
+            y_bar,
             16.0,
         );
     }
 
     pub(super) fn render_parent_portal(&mut self) {
         let tr = self.tr();
+        let vw = self.ui.logical_width();
+        let vh = self.ui.logical_height();
+        let cx = vw * 0.5;
+        let cy = vh * 0.5;
+        let y_bar = vh - 40.0;
+        let v_shift = (vh - 480.0).max(0.0) * 0.35;
+
         self.ui.draw_ambient_bg(EMERALD_GREEN, 0.16);
         self.ui
             .draw_top_bar(None, self.status.battery_percent, self.status.battery_charging);
@@ -526,8 +645,8 @@ impl LauncherApp {
         if self.status.portal_mode == "connecting" {
             self.ui.draw_text_centered(
                 tr.portal_connecting_title,
-                320.0,
-                220.0,
+                cx,
+                cy - 20.0,
                 FontKind::SansExtraBold,
                 34.0,
                 0.05,
@@ -540,8 +659,8 @@ impl LauncherApp {
             };
             self.ui.draw_text_centered(
                 &sub,
-                320.0,
-                268.0,
+                cx,
+                cy + 28.0,
                 FontKind::SansRegular,
                 20.0,
                 0.01,
@@ -549,7 +668,7 @@ impl LauncherApp {
             );
             self.ui.draw_keycap_row_centered(
                 &[("B", tr.key_close_portal), ("X", tr.key_exit_muos)],
-                440.0,
+                y_bar,
                 28.0,
             );
             return;
@@ -558,8 +677,8 @@ impl LauncherApp {
         // Bold emerald headline
         self.ui.draw_text_centered(
             tr.portal_title,
-            320.0,
-            106.0,
+            cx,
+            106.0 + v_shift,
             FontKind::SansExtraBold,
             36.0,
             0.05,
@@ -576,8 +695,8 @@ impl LauncherApp {
                 .unwrap_or_else(|| tr.portal_home_heading.to_string());
             self.ui.draw_text_centered(
                 &heading,
-                320.0,
-                142.0,
+                cx,
+                142.0 + v_shift,
                 FontKind::MonoBold,
                 16.5,
                 0.08,
@@ -585,12 +704,12 @@ impl LauncherApp {
             );
 
             let url_qr = QrCode::encode_text(&self.status.portal_url);
-            self.ui.draw_qr_tile(&url_qr, 320.0, 246.0, 5.5, 12.0);
+            self.ui.draw_qr_tile(&url_qr, cx, 246.0 + v_shift, 5.5, 12.0);
 
             self.ui.draw_text_centered(
                 &self.status.portal_url,
-                320.0,
-                362.0,
+                cx,
+                362.0 + v_shift,
                 FontKind::MonoRegular,
                 17.5,
                 0.02,
@@ -598,8 +717,8 @@ impl LauncherApp {
             );
             self.ui.draw_text_centered(
                 tr.portal_clock_sync_note,
-                320.0,
-                394.0,
+                cx,
+                394.0 + v_shift,
                 FontKind::SansRegular,
                 15.0,
                 0.01,
@@ -612,22 +731,31 @@ impl LauncherApp {
                     ("Y", tr.key_offline_ap),
                     ("X", tr.key_exit_muos),
                 ],
-                440.0,
+                y_bar,
                 22.0,
             );
             return;
         }
 
-        // Local Wi-Fi Mode — clean minimal two-column layout with subtle center hairline
-        self.ui
-            .draw_line(320.0, 146.0, 320.0, 348.0, 1.0, HAIRLINE, 255);
+        // Local Wi-Fi Mode — clean minimal two-column layout constrained to a cohesive max width
+        let content_w = vw.min(720.0);
+        let content_left = (vw - content_w) * 0.5;
+        self.ui.draw_line(
+            cx,
+            146.0 + v_shift,
+            cx,
+            348.0 + v_shift,
+            1.0,
+            HAIRLINE,
+            255,
+        );
 
         // Left column: Local Wi-Fi credentials (flush, zero nested box)
-        let left_x = 40.0f32;
+        let left_x = content_left + 40.0;
         self.ui.draw_text(
             tr.portal_ap_heading,
             left_x,
-            174.0,
+            174.0 + v_shift,
             FontKind::MonoBold,
             16.0,
             0.10,
@@ -636,7 +764,7 @@ impl LauncherApp {
         self.ui.draw_text(
             tr.portal_network_label,
             left_x,
-            212.0,
+            212.0 + v_shift,
             FontKind::SansRegular,
             17.5,
             0.01,
@@ -645,7 +773,7 @@ impl LauncherApp {
         self.ui.draw_text(
             &self.status.wifi_ssid,
             left_x,
-            246.0,
+            246.0 + v_shift,
             FontKind::MonoBold,
             24.5,
             0.02,
@@ -654,7 +782,7 @@ impl LauncherApp {
         self.ui.draw_text(
             tr.portal_password_label,
             left_x,
-            290.0,
+            290.0 + v_shift,
             FontKind::SansRegular,
             17.5,
             0.01,
@@ -663,7 +791,7 @@ impl LauncherApp {
         self.ui.draw_text(
             &self.status.wifi_passphrase,
             left_x,
-            324.0,
+            324.0 + v_shift,
             FontKind::MonoBold,
             24.5,
             0.02,
@@ -671,19 +799,20 @@ impl LauncherApp {
         );
 
         // Right column: Crisp scannable Wi-Fi QR tile + fallback URL below
-        let right_cx = 474.0f32;
+        let right_cx = cx + (content_w * 0.5) * 0.48;
         let wifi_payload = format!(
             "WIFI:T:WPA;S:{};P:{};;",
             self.status.wifi_ssid, self.status.wifi_passphrase
         );
         let wifi_qr = QrCode::encode_text(&wifi_payload);
         let module_px = if wifi_qr.size >= 33 { 4.2 } else { 4.8 };
-        self.ui.draw_qr_tile(&wifi_qr, right_cx, 232.0, module_px, 12.0);
+        self.ui
+            .draw_qr_tile(&wifi_qr, right_cx, 232.0 + v_shift, module_px, 12.0);
 
         self.ui.draw_text_centered(
             &self.status.portal_url,
             right_cx,
-            348.0,
+            348.0 + v_shift,
             FontKind::MonoRegular,
             16.5,
             0.01,
@@ -693,8 +822,8 @@ impl LauncherApp {
         // Calm centered sync note + bottom hardware buttons
         self.ui.draw_text_centered(
             tr.portal_clock_sync_note,
-            320.0,
-            394.0,
+            cx,
+            394.0 + v_shift,
             FontKind::SansRegular,
             15.0,
             0.01,
@@ -703,7 +832,7 @@ impl LauncherApp {
 
         self.ui.draw_keycap_row_centered(
             &[("B", tr.key_close_portal), ("X", tr.key_exit_muos)],
-            440.0,
+            y_bar,
             32.0,
         );
     }
@@ -738,5 +867,90 @@ fn wrap_title_two_lines(title: &str, max_chars: usize) -> (String, String) {
         line2 = chars.iter().skip(max_chars).take(max_chars).collect();
     }
     (line1, line2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui_renderer::UiCanvas;
+
+    #[test]
+    fn test_game_list_layout_invariants_across_aspect_ratios() {
+        let resolutions = [
+            (640, 480),   // 4:3 (RG35XXSP)
+            (720, 480),   // 3:2 (RG34XX / RG34XXSP)
+            (720, 720),   // 1:1 (RG CubeXX)
+            (1024, 768),  // 4:3 HiDPI (TrimUI Brick)
+            (1280, 720),  // 16:9 (TrimUI Smart Pro)
+            (1920, 1080), // 16:9 FHD (RG Vita Pro)
+        ];
+
+        for (w, h) in resolutions {
+            let ui = UiCanvas::new(w, h);
+            let vw = ui.logical_width();
+            let vh = ui.logical_height();
+            let lay = GameListLayout::compute(vw, vh);
+
+            // List stays clear of right panel and bottom keycap bar
+            let list_right = lay.list_x + lay.list_w;
+            let right_box_left = lay.right_cx - lay.box_w * 0.5;
+            let right_box_right = lay.right_cx + lay.box_w * 0.5;
+            assert!(
+                right_box_left > list_right + 12.0,
+                "{}x{}: right box overlaps list ({} <= {})",
+                w,
+                h,
+                right_box_left,
+                list_right
+            );
+            assert!(
+                right_box_right < vw - 12.0,
+                "{}x{}: right box overflows viewport ({} >= {})",
+                w,
+                h,
+                right_box_right,
+                vw
+            );
+
+            // Art stays above bottom bar in both countdown and non-countdown modes
+            assert!(
+                lay.art_y_with_countdown + lay.art_size_with_countdown < lay.y_bar - 18.0,
+                "{}x{}: countdown art overlaps bottom bar",
+                w,
+                h
+            );
+            assert!(
+                lay.art_y_no_countdown + lay.art_size_no_countdown < lay.y_bar - 18.0,
+                "{}x{}: art overlaps bottom bar",
+                w,
+                h
+            );
+
+            // Last visible row stays above bottom bar
+            let last_row_bottom =
+                lay.list_top + ((lay.visible_rows - 1) as f32) * lay.row_step + lay.row_h;
+            assert!(
+                last_row_bottom < lay.y_bar - 16.0,
+                "{}x{}: last row ({}) overlaps bottom bar ({})",
+                w,
+                h,
+                last_row_bottom,
+                lay.y_bar
+            );
+        }
+
+        // Exact baseline verification at 640x480
+        let base = GameListLayout::compute(640.0, 480.0);
+        assert_eq!(base.list_x, 24.0);
+        assert_eq!(base.list_w, 348.0);
+        assert_eq!(base.right_cx, 506.0);
+        assert_eq!(base.visible_rows, 6);
+        assert_eq!(base.art_size_with_countdown, 204.0);
+        assert_eq!(base.art_y_with_countdown, 170.0);
+
+        // Square 1:1 (720x720 -> 640x640 logical) fits more rows cleanly
+        let sq = GameListLayout::compute(640.0, 640.0);
+        assert!(sq.visible_rows >= 8, "expected >=8 rows on 1:1, got {}", sq.visible_rows);
+    }
 }
 

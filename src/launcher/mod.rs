@@ -6,8 +6,9 @@ use crate::ipc::{send_ipc_request, DaemonStatus, IpcRequest, IpcResponse};
 use crate::roms::DiscoveredGame;
 use crate::sdl2_sys::*;
 use crate::state::LockStatus;
-use crate::ui_renderer::{FontKind, UiCanvas};
+use crate::ui_renderer::{resolve_screen_size, FontKind, UiCanvas};
 use anyhow::{bail, Context, Result};
+use render::GameListLayout;
 use retroarch_exec::execute_retroarch_game;
 use std::collections::HashMap;
 use std::fs;
@@ -63,6 +64,10 @@ pub struct LauncherApp {
 
 impl LauncherApp {
     pub fn new(socket_path: PathBuf) -> Result<Self> {
+        Self::new_with_size(socket_path, 640, 480)
+    }
+
+    pub fn new_with_size(socket_path: PathBuf, width: u32, height: u32) -> Result<Self> {
         let status = Self::fetch_status(&socket_path)?;
         let screen = if status.portal_active {
             UiScreen::ParentPortal
@@ -75,7 +80,7 @@ impl LauncherApp {
             screen,
             selected_index: 0,
             box_art_cache: HashMap::new(),
-            ui: UiCanvas::new(640, 480),
+            ui: UiCanvas::new(width, height),
             should_exit: false,
             exit_to_muos: false,
             pending_game: None,
@@ -382,7 +387,7 @@ impl LauncherApp {
         self.box_art_cache.get(path).and_then(|v| v.as_ref())
     }
 
-    /// Renders the active screen into the 640×480 `UiCanvas` and presents it via SDL2.
+    /// Renders the active screen into the native-resolution `UiCanvas` and presents it via SDL2.
     pub fn render(&mut self, canvas: &SdlCanvas) {
         self.render_to_ui();
         canvas.present_rgba(self.ui.rgba_bytes());
@@ -421,11 +426,11 @@ impl LauncherApp {
             return false;
         }
         if let Some(g) = self.status.allowed_games.get(self.selected_index) {
-            let max_title_w = 348.0 - 28.0;
+            let layout = GameListLayout::compute(self.ui.logical_width(), self.ui.logical_height());
             let full_w = self
                 .ui
                 .measure_text(&g.display_title, FontKind::SansExtraBold, 21.0, 0.01);
-            return full_w > max_title_w;
+            return full_w > layout.max_title_w;
         }
         false
     }
@@ -510,16 +515,29 @@ pub fn poll_input_action(has_game_controller: bool) -> Option<InputAction> {
     None
 }
 
-/// Runs `yasumu launcher` either interactively, with `--dump-frame`, or with `--script`.
+/// Runs `yasumu launcher` either interactively, with `--dump-frame`, or with `--script`,
+/// automatically detecting the device display resolution.
 pub fn run_launcher(
     socket_path: PathBuf,
     dump_frame: Option<PathBuf>,
     script_path: Option<PathBuf>,
 ) -> Result<()> {
-    let mut app = LauncherApp::new(socket_path.clone())?;
+    run_launcher_with_size(socket_path, dump_frame, script_path, None, None)
+}
+
+/// Runs `yasumu launcher` with optional explicit `--width` / `--height` overrides.
+pub fn run_launcher_with_size(
+    socket_path: PathBuf,
+    dump_frame: Option<PathBuf>,
+    script_path: Option<PathBuf>,
+    width: Option<u32>,
+    height: Option<u32>,
+) -> Result<()> {
+    let (screen_w, screen_h) = resolve_screen_size(width, height);
+    let mut app = LauncherApp::new_with_size(socket_path.clone(), screen_w, screen_h)?;
 
     if let Some(script_file) = script_path {
-        let canvas = SdlCanvas::new("yasumuOS Launcher", 640, 480)?;
+        let canvas = SdlCanvas::new("yasumuOS Launcher", screen_w as i32, screen_h as i32)?;
         run_launcher_script(&mut app, &canvas, &script_file)?;
         if let Some(frame_out) = dump_frame {
             app.render(&canvas);
@@ -529,7 +547,7 @@ pub fn run_launcher(
     }
 
     if let Some(frame_out) = dump_frame {
-        let canvas = SdlCanvas::new("yasumuOS Launcher", 640, 480)?;
+        let canvas = SdlCanvas::new("yasumuOS Launcher", screen_w as i32, screen_h as i32)?;
         app.render(&canvas);
         app.ui.save_png(&frame_out)?;
         return Ok(());
@@ -538,7 +556,7 @@ pub fn run_launcher(
     while !app.should_exit {
         // Scope `canvas` so SDL2 releases DRM/KMS & Mali framebuffer before spawning RetroArch
         {
-            let canvas = SdlCanvas::new("yasumuOS Launcher", 640, 480)?;
+            let canvas = SdlCanvas::new("yasumuOS Launcher", screen_w as i32, screen_h as i32)?;
             let mut frame_counter = 0u32;
             let mut dirty = true;
             while !app.should_exit && app.pending_game.is_none() {
@@ -578,7 +596,7 @@ pub fn run_launcher(
 
         if let Some(game) = app.pending_game.take() {
             let lang = Language::from_code(&app.status.language);
-            execute_retroarch_game(&socket_path, &game, lang);
+            execute_retroarch_game(&socket_path, &game, lang, screen_h);
             app.refresh_status();
             if app.status.lock_status != LockStatus::Unlocked {
                 app.input_cooldown_until = Some(Instant::now() + Duration::from_secs(2));

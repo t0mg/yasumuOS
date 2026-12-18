@@ -1239,6 +1239,7 @@ dependencies = [
  "clap",
  "constant_time_eq",
  "fastrand",
+ "flate2",
  "image",
  "libc",
  "serde",

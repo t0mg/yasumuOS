@@ -109,19 +109,86 @@ impl OutlineBuilder for SkiaOutline {
     }
 }
 
+/// Detects the target display resolution in priority order:
+/// 1. `YASUMU_SCREEN_WIDTH` & `YASUMU_SCREEN_HEIGHT` environment variables
+/// 2. MustardOS `/opt/muos/device/config/screen/{width,height}`
+/// 3. Fallback `(default_w, default_h)` (typically `640×480`).
+pub fn detect_screen_size(default_w: u32, default_h: u32) -> (u32, u32) {
+    let parse_dim = |raw: &str| -> Option<u32> {
+        raw.trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|&v| (240..=3840).contains(&v))
+    };
+
+    if let (Ok(ew), Ok(eh)) = (
+        std::env::var("YASUMU_SCREEN_WIDTH"),
+        std::env::var("YASUMU_SCREEN_HEIGHT"),
+    ) {
+        if let (Some(w), Some(h)) = (parse_dim(&ew), parse_dim(&eh)) {
+            return (w, h);
+        }
+    }
+
+    let read_dim = |p: &str| -> Option<u32> {
+        let raw = std::fs::read_to_string(p).ok()?;
+        parse_dim(&raw)
+    };
+    if let (Some(w), Some(h)) = (
+        read_dim("/opt/muos/device/config/screen/width"),
+        read_dim("/opt/muos/device/config/screen/height"),
+    ) {
+        return (w, h);
+    }
+
+    (default_w, default_h)
+}
+
+/// Resolves optional explicit `(width, height)` overrides against `detect_screen_size(640, 480)`.
+pub fn resolve_screen_size(width: Option<u32>, height: Option<u32>) -> (u32, u32) {
+    let clamp = |v: u32| v.clamp(240, 3840);
+    match (width, height) {
+        (Some(w), Some(h)) => (clamp(w), clamp(h)),
+        (w_opt, h_opt) => {
+            let (dw, dh) = detect_screen_size(640, 480);
+            (w_opt.map(clamp).unwrap_or(dw), h_opt.map(clamp).unwrap_or(dh))
+        }
+    }
+}
+
 pub struct UiCanvas {
     pub pixmap: Pixmap,
     pub width: u32,
     pub height: u32,
+    /// Pixels per logical design unit (`1.0` at 640×480 baseline, scaling up crisply on HiDPI panels).
+    pub scale: f32,
 }
 
 impl UiCanvas {
     pub fn new(width: u32, height: u32) -> Self {
+        let w = width.max(240);
+        let h = height.max(240);
+        let scale = ((w as f32) / 640.0).min((h as f32) / 480.0).max(0.25);
         Self {
-            pixmap: Pixmap::new(width, height).expect("create 640x480 Pixmap"),
-            width,
-            height,
+            pixmap: Pixmap::new(w, h).expect("create UiCanvas Pixmap"),
+            width: w,
+            height: h,
+            scale,
         }
+    }
+
+    /// Logical design width (`>= 640.0`; equals `640.0` on 4:3/1:1, `720.0` on 3:2, `853.3` on 16:9).
+    pub fn logical_width(&self) -> f32 {
+        (self.width as f32) / self.scale
+    }
+
+    /// Logical design height (`>= 480.0`; equals `480.0` on 4:3/3:2/16:9, `640.0` on 1:1).
+    pub fn logical_height(&self) -> f32 {
+        (self.height as f32) / self.scale
+    }
+
+    fn scale_transform(&self) -> Transform {
+        Transform::from_scale(self.scale, self.scale)
     }
 
     fn face(kind: FontKind) -> Face<'static> {
@@ -153,7 +220,7 @@ impl UiCanvas {
         let grad = RadialGradient::new(
             Point::from_xy(self.width as f32 * 0.5, self.height as f32 * 0.22),
             Point::from_xy(self.width as f32 * 0.5, self.height as f32 * 0.22),
-            self.width as f32 * 0.72,
+            (self.width.max(self.height) as f32) * 0.72,
             vec![
                 GradientStop::new(0.0, Color::from_rgba8(accent.0, accent.1, accent.2, a)),
                 GradientStop::new(0.48, Color::from_rgba8(accent.0, accent.1, accent.2, mid_a)),
@@ -182,7 +249,7 @@ impl UiCanvas {
         paint.set_color_rgba8(r, g, b, a);
         paint.anti_alias = true;
         self.pixmap
-            .fill_rect(rect, &paint, Transform::identity(), None);
+            .fill_rect(rect, &paint, self.scale_transform(), None);
     }
 
     pub fn fill_rounded_rect(
@@ -202,7 +269,7 @@ impl UiCanvas {
         paint.set_color_rgba8(r, g, b, a);
         paint.anti_alias = true;
         self.pixmap
-            .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            .fill_path(&path, &paint, FillRule::Winding, self.scale_transform(), None);
     }
 
     pub fn stroke_rounded_rect(
@@ -227,7 +294,7 @@ impl UiCanvas {
             ..Stroke::default()
         };
         self.pixmap
-            .stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            .stroke_path(&path, &paint, &stroke, self.scale_transform(), None);
     }
 
     pub fn draw_line(
@@ -255,7 +322,7 @@ impl UiCanvas {
             ..Stroke::default()
         };
         self.pixmap
-            .stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            .stroke_path(&path, &paint, &stroke, self.scale_transform(), None);
     }
 
     pub fn fill_triangle(
@@ -278,7 +345,7 @@ impl UiCanvas {
         paint.set_color_rgba8(r, g, b, a);
         paint.anti_alias = true;
         self.pixmap
-            .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            .fill_path(&path, &paint, FillRule::Winding, self.scale_transform(), None);
     }
 
     /// Measures the pixel width of `text` in the specified font, pixel size, and letter tracking (in em).
@@ -313,6 +380,7 @@ impl UiCanvas {
     ) -> f32 {
         let primary = Self::face(font);
         let tracking_px = size_px * tracking_em;
+        let s = self.scale;
         let mut paint = Paint::default();
         paint.set_color_rgba8(r, g, b, 255);
         paint.anti_alias = true;
@@ -320,12 +388,12 @@ impl UiCanvas {
         let mut cursor_x = x;
         for ch in text.chars() {
             if let Some((face, gid)) = resolve_glyph(&primary, ch) {
-                let scale = size_px / (face.units_per_em() as f32);
+                let logical_scale = size_px / (face.units_per_em() as f32);
                 let mut builder = SkiaOutline {
                     pb: PathBuilder::new(),
-                    scale,
-                    ox: cursor_x,
-                    oy: baseline_y,
+                    scale: logical_scale * s,
+                    ox: cursor_x * s,
+                    oy: baseline_y * s,
                 };
                 if face.outline_glyph(gid, &mut builder).is_some() {
                     if let Some(path) = builder.pb.finish() {
@@ -338,7 +406,7 @@ impl UiCanvas {
                         );
                     }
                 }
-                let adv = face.glyph_hor_advance(gid).unwrap_or(0) as f32 * scale;
+                let adv = face.glyph_hor_advance(gid).unwrap_or(0) as f32 * logical_scale;
                 cursor_x += adv + tracking_px;
             }
         }
@@ -361,10 +429,11 @@ impl UiCanvas {
         clip_w: f32,
         clip_h: f32,
     ) -> f32 {
+        let s = self.scale;
         let Some(mut mask) = Mask::new(self.width, self.height) else {
             return x;
         };
-        let Some(rect) = Rect::from_xywh(clip_x, clip_y, clip_w, clip_h) else {
+        let Some(rect) = Rect::from_xywh(clip_x * s, clip_y * s, clip_w * s, clip_h * s) else {
             return x;
         };
         mask.fill_path(
@@ -385,14 +454,14 @@ impl UiCanvas {
         let mut cursor_x = x;
         for ch in text.chars() {
             if let Some((face, gid)) = resolve_glyph(&primary, ch) {
-                let scale = size_px / (face.units_per_em() as f32);
-                let adv = face.glyph_hor_advance(gid).unwrap_or(0) as f32 * scale;
+                let logical_scale = size_px / (face.units_per_em() as f32);
+                let adv = face.glyph_hor_advance(gid).unwrap_or(0) as f32 * logical_scale;
                 if cursor_x + adv >= min_vis && cursor_x <= max_vis {
                     let mut builder = SkiaOutline {
                         pb: PathBuilder::new(),
-                        scale,
-                        ox: cursor_x,
-                        oy: baseline_y,
+                        scale: logical_scale * s,
+                        ox: cursor_x * s,
+                        oy: baseline_y * s,
                     };
                     if face.outline_glyph(gid, &mut builder).is_some() {
                         if let Some(path) = builder.pb.finish() {
@@ -464,19 +533,26 @@ impl UiCanvas {
         dst_h: f32,
         radius: f32,
     ) {
+        let s = self.scale;
+        let px = dst_x * s;
+        let py = dst_y * s;
+        let pw = dst_w * s;
+        let ph = dst_h * s;
+        let pr = radius * s;
+
         let Some(src_ref) = PixmapRef::from_bytes(rgba, img_w, img_h) else {
             return;
         };
-        let Some(clip_path) = build_rounded_rect_path(dst_x, dst_y, dst_w, dst_h, radius) else {
+        let Some(clip_path) = build_rounded_rect_path(px, py, pw, ph, pr) else {
             return;
         };
-        let sx = dst_w / (img_w as f32);
-        let sy = dst_h / (img_h as f32);
+        let sx = pw / (img_w as f32);
+        let sy = ph / (img_h as f32);
         let scale = sx.min(sy);
         let draw_w = (img_w as f32) * scale;
         let draw_h = (img_h as f32) * scale;
-        let ox = dst_x + (dst_w - draw_w) * 0.5;
-        let oy = dst_y + (dst_h - draw_h) * 0.5;
+        let ox = px + (pw - draw_w) * 0.5;
+        let oy = py + (ph - draw_h) * 0.5;
 
         let mut paint = Paint::default();
         paint.shader = Pattern::new(
@@ -506,20 +582,41 @@ impl UiCanvas {
         module_px: f32,
         corner_radius: f32,
     ) {
+        let s = self.scale;
         let quiet = 2.0;
         let total = (qr.size as f32) + quiet * 2.0;
-        let tile_px = total * module_px;
-        let left = (center_x - tile_px * 0.5).round();
-        let top = (center_y - tile_px * 0.5).round();
+        // Always snap module size to exact integer physical pixels so adjacent modules have zero seams
+        let phys_mod = (module_px * s).round().max(2.0);
+        let tile_px = total * phys_mod;
+        let left = (center_x * s - tile_px * 0.5).round();
+        let top = (center_y * s - tile_px * 0.5).round();
 
-        self.fill_rounded_rect(left, top, tile_px, tile_px, corner_radius, (255, 255, 255), 255);
+        if let Some(tile_path) = build_rounded_rect_path(left, top, tile_px, tile_px, corner_radius * s) {
+            let mut tile_paint = Paint::default();
+            tile_paint.set_color_rgba8(255, 255, 255, 255);
+            tile_paint.anti_alias = true;
+            self.pixmap.fill_path(
+                &tile_path,
+                &tile_paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+
+        let mut mod_paint = Paint::default();
+        mod_paint.set_color_rgba8(9, 11, 16, 255);
+        mod_paint.anti_alias = false;
 
         for y in 0..qr.size {
             for x in 0..qr.size {
                 if qr.get(x, y) {
-                    let px = left + (quiet + x as f32) * module_px;
-                    let py = top + (quiet + y as f32) * module_px;
-                    self.fill_rect(px, py, module_px, module_px, (9, 11, 16), 255);
+                    let px = left + (quiet + x as f32) * phys_mod;
+                    let py = top + (quiet + y as f32) * phys_mod;
+                    if let Some(rect) = Rect::from_xywh(px, py, phys_mod, phys_mod) {
+                        self.pixmap
+                            .fill_rect(rect, &mod_paint, Transform::identity(), None);
+                    }
                 }
             }
         }
@@ -721,10 +818,16 @@ impl UiCanvas {
             .map(|(k, v)| self.measure_keycap_pair(k, v))
             .sum::<f32>()
             + gap * (pairs.len().saturating_sub(1) as f32);
-        let mut x = (self.width as f32 - total_w) * 0.5;
+        let mut x = (self.logical_width() - total_w) * 0.5;
         for (k, v) in pairs {
             x = self.draw_keycap_pair(x, center_y, k, v) + gap;
         }
+    }
+
+    /// Horizontal edge margin in logical units (`28.0` at 640w, gently breathing up to `44.0` on 16:9).
+    pub fn edge_margin_x(&self) -> f32 {
+        let extra_w = (self.logical_width() - 640.0).max(0.0);
+        28.0 + (extra_w * 0.06).min(16.0)
     }
 
     /// Draws the flush Obsidian top status bar:
@@ -736,9 +839,11 @@ impl UiCanvas {
         battery_percent: u8,
         battery_charging: bool,
     ) {
+        let vw = self.logical_width();
+        let margin_x = self.edge_margin_x();
         let baseline_y = 42.0;
         // Left: flush tracked YASUMU mark
-        self.draw_text("YASUMU", 28.0, baseline_y, FontKind::MonoBold, 19.5, 0.18, TEXT_PRIMARY);
+        self.draw_text("YASUMU", margin_x, baseline_y, FontKind::MonoBold, 19.5, 0.18, TEXT_PRIMARY);
 
         // Optional center label (kept for flexibility; main launcher places huge timer above cover)
         if let Some((label, color)) = remaining_label {
@@ -746,7 +851,7 @@ impl UiCanvas {
             let pad_x = 18.0f32;
             let pill_w = pad_x * 2.0 + text_w;
             let pill_h = 34.0f32;
-            let pill_x = 320.0 - pill_w * 0.5;
+            let pill_x = vw * 0.5 - pill_w * 0.5;
             let pill_y = baseline_y - 24.0;
 
             self.fill_rounded_rect(pill_x, pill_y, pill_w, pill_h, 17.0, SURFACE_MATTE, 255);
@@ -764,7 +869,7 @@ impl UiCanvas {
         // Right: minimal rounded battery icon
         let bat_w = 28.0;
         let bat_h = 14.0;
-        let bat_x = 640.0 - 28.0 - bat_w - 3.5;
+        let bat_x = vw - margin_x - bat_w - 3.5;
         let bat_y = baseline_y - 13.5;
 
         self.stroke_rounded_rect(bat_x, bat_y, bat_w, bat_h, 3.0, 1.6, TEXT_MUTED, 255);
@@ -849,22 +954,26 @@ impl UiCanvas {
         paint.set_color_rgba8(r, g, b, a);
         paint.anti_alias = true;
         self.pixmap
-            .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            .fill_path(&path, &paint, FillRule::Winding, self.scale_transform(), None);
     }
 
     /// Draws the geometric yasumuOS `Y` emblem (matching the 64×64 SVG favicon) centered at `(cx, cy)`.
-    /// `badge_size` is the width/height of the 64×64 viewBox in pixels.
+    /// `badge_size` is the width/height of the 64×64 viewBox in logical units.
     pub fn draw_yasumu_emblem(&mut self, cx: f32, cy: f32, badge_size: f32, with_badge: bool) {
         let s = badge_size / 64.0;
         let ox = cx - badge_size * 0.5;
         let oy = cy - badge_size * 0.5;
         let pt = |x: f32, y: f32| (ox + x * s, oy + y * s);
 
-        // Subtle warm halo directly behind the emblem
+        // Subtle warm halo directly behind the emblem (drawn in physical pixels)
+        let ui_s = self.scale;
+        let pcx = cx * ui_s;
+        let pcy = cy * ui_s;
+        let pbadge = badge_size * ui_s;
         if let Some(shader) = RadialGradient::new(
-            Point::from_xy(cx, cy - badge_size * 0.04),
-            Point::from_xy(cx, cy - badge_size * 0.04),
-            badge_size * 0.56,
+            Point::from_xy(pcx, pcy - pbadge * 0.04),
+            Point::from_xy(pcx, pcy - pbadge * 0.04),
+            pbadge * 0.56,
             vec![
                 GradientStop::new(0.0, Color::from_rgba8(SIGNAL_ORANGE.0, SIGNAL_ORANGE.1, SIGNAL_ORANGE.2, 16)),
                 GradientStop::new(0.55, Color::from_rgba8(SIGNAL_ORANGE.0, SIGNAL_ORANGE.1, SIGNAL_ORANGE.2, 4)),
@@ -876,8 +985,8 @@ impl UiCanvas {
             let mut paint = Paint::default();
             paint.shader = shader;
             paint.anti_alias = true;
-            let r = badge_size * 0.65;
-            if let Some(rect) = Rect::from_xywh(cx - r, cy - r, r * 2.0, r * 2.0) {
+            let r = pbadge * 0.65;
+            if let Some(rect) = Rect::from_xywh(pcx - r, pcy - r, r * 2.0, r * 2.0) {
                 self.pixmap.fill_rect(rect, &paint, Transform::identity(), None);
             }
         }
@@ -929,12 +1038,12 @@ impl UiCanvas {
         );
     }
 
-    /// Renders the Obsidian Handheld boot splash screen (640×480).
+    /// Renders the Obsidian Handheld boot splash screen at the canvas's native resolution.
     /// Displays the geometric `Y` emblem above the wordmark (`yasu` in Signal Orange + `muOS` in Amber Gold).
     pub fn render_splash_screen(&mut self, wordmark: &str) {
         self.draw_ambient_bg(SIGNAL_ORANGE, 0.20);
-        let cx = (self.width as f32) * 0.5;
-        let cy = (self.height as f32) * 0.5;
+        let cx = self.logical_width() * 0.5;
+        let cy = self.logical_height() * 0.5;
 
         // Bare floating geometric Y emblem centered above the wordmark
         self.draw_yasumu_emblem(cx, cy - 48.0, 172.0, false);
@@ -983,7 +1092,7 @@ impl UiCanvas {
         self.draw_text_centered(
             crate::APP_VERSION,
             cx,
-            (self.height as f32) - 34.0,
+            self.logical_height() - 34.0,
             FontKind::MonoRegular,
             13.0,
             0.04,
@@ -1010,4 +1119,46 @@ fn build_rounded_rect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Optio
     pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
     pb.close();
     pb.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_canvas_scale_and_logical_dimensions_across_handheld_resolutions() {
+        let cases = [
+            // (w, h, expected_scale, expected_vw, expected_vh)
+            (640, 480, 1.0, 640.0, 480.0),         // RG35XXSP / RG40XX (4:3)
+            (720, 480, 1.0, 720.0, 480.0),         // RG34XX / RG34XXSP (3:2)
+            (720, 720, 1.125, 640.0, 640.0),       // RG CubeXX (1:1)
+            (1024, 768, 1.6, 640.0, 480.0),        // TrimUI Brick (4:3 HiDPI)
+            (1280, 720, 1.5, 1280.0 / 1.5, 480.0), // TrimUI Smart Pro (16:9)
+            (1920, 1080, 2.25, 1920.0 / 2.25, 480.0), // 1080p / RG Vita Pro (16:9)
+        ];
+        for (w, h, exp_s, exp_vw, exp_vh) in cases {
+            let mut canvas = UiCanvas::new(w, h);
+            assert!((canvas.scale - exp_s).abs() < 1e-4, "{}x{} scale={}", w, h, canvas.scale);
+            assert!(
+                (canvas.logical_width() - exp_vw).abs() < 1e-3,
+                "{}x{} vw={}",
+                w,
+                h,
+                canvas.logical_width()
+            );
+            assert!(
+                (canvas.logical_height() - exp_vh).abs() < 1e-3,
+                "{}x{} vh={}",
+                w,
+                h,
+                canvas.logical_height()
+            );
+            assert!(canvas.logical_width() >= 640.0 - 1e-3);
+            assert!(canvas.logical_height() >= 480.0 - 1e-3);
+
+            // Render splash screen and verify non-empty native pixel dimensions
+            canvas.render_splash_screen("yasumuOS");
+            assert_eq!(canvas.rgba_bytes().len(), (w * h * 4) as usize);
+        }
+    }
 }

@@ -3,8 +3,9 @@ use clap::{Parser, Subcommand};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use yasumu::daemon::{run_daemon, DaemonConfig};
-use yasumu::launcher::run_launcher;
+use yasumu::launcher::run_launcher_with_size;
 use yasumu::retroarch::run_mock_retroarch;
+use yasumu::ui_renderer::resolve_screen_size;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -54,15 +55,23 @@ enum Commands {
         start_portal: bool,
     },
 
-    /// Run the 640×480 SDL2 kids' game launcher (`kids-launcher`).
+    /// Run the vector SDL2 kids' game launcher (`kids-launcher`).
     Launcher {
-        /// Render a single frame to `<path.png|bmp>` via `SDL_RenderReadPixels` and exit.
+        /// Render a single frame to `<path.png|bmp>` and exit.
         #[arg(long)]
         dump_frame: Option<PathBuf>,
 
         /// Execute a deterministic synthetic UI script (`WAIT`, `PRESS`, `SCREENSHOT`) and exit.
         #[arg(long)]
         script: Option<PathBuf>,
+
+        /// Override display width in pixels (defaults to auto-detected device screen width or 640).
+        #[arg(long)]
+        width: Option<u32>,
+
+        /// Override display height in pixels (defaults to auto-detected device screen height or 480).
+        #[arg(long)]
+        height: Option<u32>,
     },
 
     /// Run a mock RetroArch UDP server (`127.0.0.1:55355`) that logs `SHOW_MSG` and exits on `QUIT`.
@@ -80,7 +89,7 @@ enum Commands {
         roms_dir: PathBuf,
     },
 
-    /// Generate a 640×480 24-bit RGB Obsidian boot splash (`bootlogo.bmp` or `.png`).
+    /// Generate a native-resolution 24-bit RGB Obsidian boot splash (`bootlogo.bmp` or `.png`).
     GenerateSplash {
         /// Output image path (`.bmp` for muOS U-Boot splash, or `.png` for preview).
         output: PathBuf,
@@ -88,6 +97,14 @@ enum Commands {
         /// Centered wordmark text (defaults to `yasumuOS`).
         #[arg(long, default_value = "yasumuOS")]
         wordmark: String,
+
+        /// Override splash width in pixels (defaults to auto-detected device screen width or 640).
+        #[arg(long)]
+        width: Option<u32>,
+
+        /// Override splash height in pixels (defaults to auto-detected device screen height or 480).
+        #[arg(long)]
+        height: Option<u32>,
     },
 }
 
@@ -149,7 +166,12 @@ fn main() -> Result<()> {
 
             run_daemon(cfg, None)
         }
-        Commands::Launcher { dump_frame, script } => run_launcher(socket_path, dump_frame, script),
+        Commands::Launcher {
+            dump_frame,
+            script,
+            width,
+            height,
+        } => run_launcher_with_size(socket_path, dump_frame, script, width, height),
         Commands::MockRetroarch { bind, log_file } => {
             run_mock_retroarch(bind, log_file.as_deref())
         }
@@ -169,8 +191,14 @@ fn main() -> Result<()> {
             );
             Ok(())
         }
-        Commands::GenerateSplash { output, wordmark } => {
-            let mut canvas = yasumu::ui_renderer::UiCanvas::new(640, 480);
+        Commands::GenerateSplash {
+            output,
+            wordmark,
+            width,
+            height,
+        } => {
+            let (w, h) = resolve_screen_size(width, height);
+            let mut canvas = yasumu::ui_renderer::UiCanvas::new(w, h);
             canvas.render_splash_screen(&wordmark);
             let is_png = output
                 .extension()
@@ -182,7 +210,7 @@ fn main() -> Result<()> {
             } else {
                 canvas.save_bmp_24bit(&output)?;
             }
-            println!("Generated splash screen: {}", output.display());
+            println!("Generated {}x{} splash screen: {}", w, h, output.display());
             Ok(())
         }
     }

@@ -104,12 +104,15 @@ fn build_dynamic_retroarch_cfg(
     system_badge: &str,
     lang: Language,
     font_path: Option<&Path>,
+    screen_height: u32,
 ) -> String {
-    let osd_font_size = match system_badge {
-        "GB" | "GBC" => "27.000000",
-        "GBA" => "30.000000",
-        _ => "42.000000",
+    let base_font_size: f32 = match system_badge {
+        "GB" | "GBC" => 27.0,
+        "GBA" => 30.0,
+        _ => 42.0,
     };
+    let scale = (screen_height as f32 / 480.0).clamp(0.75, 3.0);
+    let osd_font_size = format!("{:.6}", base_font_size * scale);
     let mut dynamic_cfg = format!(
         "user_language = \"{}\"\nvideo_font_size = \"{}\"\n",
         lang.retroarch_user_language_id(),
@@ -134,7 +137,12 @@ fn build_dynamic_retroarch_cfg(
     dynamic_cfg
 }
 
-pub(super) fn execute_retroarch_game(socket_path: &Path, game: &DiscoveredGame, lang: Language) {
+pub(super) fn execute_retroarch_game(
+    socket_path: &Path,
+    game: &DiscoveredGame,
+    lang: Language,
+    screen_height: u32,
+) {
     let retroarch_bin = find_retroarch_binary();
     let core_path = find_libretro_core(&game.core_so);
     let override_cfg = std::env::var("YASUMU_RETROARCH_CFG")
@@ -147,7 +155,12 @@ pub(super) fn execute_retroarch_game(socket_path: &Path, game: &DiscoveredGame, 
     if let Some(ref fp) = font_path {
         eprintln!("[yasumu-launcher] RetroArch OSD font: {}", fp.display());
     }
-    let dynamic_cfg = build_dynamic_retroarch_cfg(&game.system_badge, lang, font_path.as_deref());
+    let dynamic_cfg = build_dynamic_retroarch_cfg(
+        &game.system_badge,
+        lang,
+        font_path.as_deref(),
+        screen_height,
+    );
     let _ = fs::write(lang_cfg_path, dynamic_cfg);
 
     let mut cmd = Command::new(&retroarch_bin);
@@ -193,7 +206,7 @@ mod tests {
     #[test]
     fn test_dynamic_retroarch_cfg_enables_l2_r2_speed_hotkeys_for_classic_systems() {
         for sys in ["GB", "GBC", "GBA", "NES", "SNES", "MD", "SEGA", "PCE", "PICO8"] {
-            let cfg = build_dynamic_retroarch_cfg(sys, Language::En, None);
+            let cfg = build_dynamic_retroarch_cfg(sys, Language::En, None, 480);
             assert!(cfg.contains("input_hold_fast_forward_btn = \"7\""), "{}", sys);
             assert!(cfg.contains("input_rewind_btn = \"6\""), "{}", sys);
             assert!(cfg.contains("rewind_enable = \"true\""), "{}", sys);
@@ -205,12 +218,27 @@ mod tests {
     #[test]
     fn test_dynamic_retroarch_cfg_preserves_l2_r2_for_ps1_n64_nds() {
         for sys in ["PS1", "N64", "NDS", "RETRO"] {
-            let cfg = build_dynamic_retroarch_cfg(sys, Language::En, None);
+            let cfg = build_dynamic_retroarch_cfg(sys, Language::En, None, 480);
             assert!(!cfg.contains("input_hold_fast_forward_btn"), "{}", sys);
             assert!(!cfg.contains("input_rewind_btn"), "{}", sys);
             assert!(!cfg.contains("input_player1_l2_btn"), "{}", sys);
             assert!(!cfg.contains("input_player1_r2_btn"), "{}", sys);
             assert!(cfg.contains("rewind_enable = \"false\""), "{}", sys);
         }
+    }
+
+    #[test]
+    fn test_dynamic_retroarch_cfg_scales_osd_font_with_resolution() {
+        let cfg_480 = build_dynamic_retroarch_cfg("GBA", Language::En, None, 480);
+        assert!(cfg_480.contains("video_font_size = \"30.000000\""));
+
+        let cfg_720 = build_dynamic_retroarch_cfg("GBA", Language::En, None, 720);
+        assert!(cfg_720.contains("video_font_size = \"45.000000\""));
+
+        let cfg_768 = build_dynamic_retroarch_cfg("SNES", Language::En, None, 768);
+        assert!(cfg_768.contains("video_font_size = \"67.200005\"") || cfg_768.contains("video_font_size = \"67.200000\""));
+
+        let cfg_1080 = build_dynamic_retroarch_cfg("GBA", Language::En, None, 1080);
+        assert!(cfg_1080.contains("video_font_size = \"67.500000\""));
     }
 }

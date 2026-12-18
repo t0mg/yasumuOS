@@ -178,7 +178,7 @@ pub fn sdl_error() -> String {
     }
 }
 
-/// Safe wrapper around an SDL2 `640×480` window and renderer.
+/// Safe wrapper around an SDL2 window and renderer sized to the active display resolution.
 pub struct SdlCanvas {
     pub window: *mut c_void,
     pub renderer: *mut c_void,
@@ -226,24 +226,6 @@ fn load_controller_mappings() {
     }
 }
 
-fn detect_device_screen_size(default_w: i32, default_h: i32) -> (i32, i32) {
-    let read_dim = |p: &str| -> Option<i32> {
-        std::fs::read_to_string(p)
-            .ok()?
-            .trim()
-            .parse::<i32>()
-            .ok()
-            .filter(|&v| (240..=3840).contains(&v))
-    };
-    match (
-        read_dim("/opt/muos/device/config/screen/width"),
-        read_dim("/opt/muos/device/config/screen/height"),
-    ) {
-        (Some(w), Some(h)) => (w, h),
-        _ => (default_w, default_h),
-    }
-}
-
 impl SdlCanvas {
     pub fn new(title: &str, width: i32, height: i32) -> Result<Self> {
         unsafe {
@@ -272,14 +254,13 @@ impl SdlCanvas {
                 }
             }
 
-            let (win_w, win_h) = detect_device_screen_size(width, height);
             let c_title = CString::new(title).unwrap();
             let window = SDL_CreateWindow(
                 c_title.as_ptr(),
                 SDL_WINDOWPOS_CENTERED,
                 SDL_WINDOWPOS_CENTERED,
-                win_w,
-                win_h,
+                width,
+                height,
                 SDL_WINDOW_SHOWN,
             );
             if window.is_null() {

@@ -1,6 +1,6 @@
 use yasumu::daemon::{run_daemon, DaemonConfig};
 use yasumu::ipc::{send_ipc_request, IpcRequest, IpcResponse};
-use yasumu::launcher::run_launcher;
+use yasumu::launcher::{run_launcher, run_launcher_with_size};
 use yasumu::state::LockStatus;
 use std::fs;
 use std::io::{Read, Write};
@@ -246,6 +246,28 @@ fn test_e2e_portal_api_and_headless_sdl2_launcher_screenshots() {
     let shot_locked = tmp.path().join("shot_4_locked.png");
     run_launcher(socket_path.clone(), Some(shot_locked.clone()), None).unwrap();
     assert!(shot_locked.is_file());
+
+    // 7. Verify native multi-resolution rendering across handheld form factors (3:2, 1:1, 4:3 HiDPI, 16:9)
+    for (w, h) in [(720, 480), (720, 720), (1024, 768), (1280, 720)] {
+        let shot_res = tmp.path().join(format!("shot_{}x{}.png", w, h));
+        run_launcher_with_size(
+            socket_path.clone(),
+            Some(shot_res.clone()),
+            None,
+            Some(w),
+            Some(h),
+        )
+        .unwrap();
+        let img = image::open(&shot_res).unwrap().to_rgba8();
+        assert_eq!(img.dimensions(), (w, h));
+        let first_px = *img.get_pixel(0, 0);
+        assert!(
+            img.pixels().any(|p| *p != first_px),
+            "{}x{} render should have visible UI contrast",
+            w,
+            h
+        );
+    }
 
     stop_flag.store(true, Ordering::Relaxed);
     daemon_thread.join().unwrap();
