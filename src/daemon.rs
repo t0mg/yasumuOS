@@ -221,6 +221,8 @@ impl DaemonRuntime {
             effective_remaining_seconds: eval.effective_remaining_seconds,
             quota_remaining_seconds: eval.quota_remaining_seconds,
             played_seconds_today: eval.played_seconds_today,
+            bonus_minutes_today: guard.store.usage.bonus_minutes_today,
+            on_device_bonus_used: guard.store.usage.on_device_bonus_used,
             has_pin: guard.store.config.has_pin(),
             pin_lockout_remaining_seconds: guard.store.pin_lockout_remaining(local.epoch_secs),
             portal_active,
@@ -308,6 +310,39 @@ impl DaemonRuntime {
                 self.stop_portal();
                 IpcResponse::Ok {
                     status: self.build_status(),
+                }
+            }
+            IpcRequest::GrantOnDeviceBonus { minutes } => {
+                if self.portal.lock().unwrap().is_none() {
+                    return IpcResponse::Error {
+                        message: "Parent Portal session required".to_string(),
+                    };
+                }
+                let res = {
+                    let mut guard = self.ctx.lock().unwrap();
+                    if !guard.store.config.has_pin() {
+                        Err(anyhow::anyhow!("PIN must be configured first"))
+                    } else if !guard.store.config.quota_enabled && !guard.store.config.bedtime.enabled
+                    {
+                        Err(anyhow::anyhow!("Playtime controls are disabled"))
+                    } else {
+                        let local = guard.time.local_now(&guard.store.config.timezone);
+                        guard
+                            .store
+                            .use_on_device_bonus(minutes, &local)
+                            .and_then(|_| guard.store.save_usage(local.epoch_secs))
+                    }
+                };
+                match res {
+                    Ok(()) => {
+                        self.stop_portal();
+                        IpcResponse::Ok {
+                            status: self.build_status(),
+                        }
+                    }
+                    Err(e) => IpcResponse::Error {
+                        message: e.to_string(),
+                    },
                 }
             }
             IpcRequest::PrepareGameLaunch { game_id } => {

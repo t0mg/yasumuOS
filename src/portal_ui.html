@@ -38,8 +38,9 @@
     <div id="heroState" class="hero-state"></div>
     <div id="heroTime" class="hero-time">0m</div>
     <div id="heroSub" class="hero-sub"></div>
-    <div class="hero-actions">
-      <button class="btn-accent" onclick="grantBonus(15)" data-i18n="btn_bonus">+15m Bonus</button>
+    <div id="heroActions" class="hero-actions">
+      <button class="btn-accent" onclick="grantBonus(5)" data-i18n="btn_bonus">+5 min</button>
+      <button id="cancelBonusBtn" class="btn-keycap" onclick="cancelBonus()" data-i18n="btn_cancel_bonus" style="display:none;">Cancel Bonus</button>
     </div>
   </div>
 
@@ -422,12 +423,20 @@ function renderAll() {
     heroTime.textContent = remMin + 'm';
   }
 
+  const canGrantBonus = controlsActive && k !== 'clock_sync_required' && k !== 'tamper_locked';
   const subParts = [`${d.sub_played} ${playedMin}m`];
+  if (canGrantBonus && appState.bonus_minutes_today > 0) {
+    subParts.push(d.sub_bonus.replace('{m}', String(appState.bonus_minutes_today)));
+  }
   if (!quotaEnabled) subParts.push(d.sub_quota_off);
   subParts.push(bedtimeEnabled
     ? `${d.sub_bedtime} ${appState.bedtime.bed_time}–${appState.bedtime.wake_time}`
     : d.sub_bedtime_off);
   document.getElementById('heroSub').textContent = subParts.join('  ·  ');
+
+  document.getElementById('heroActions').style.display = canGrantBonus ? 'flex' : 'none';
+  document.getElementById('cancelBonusBtn').style.display =
+    (canGrantBonus && appState.bonus_active) ? 'inline-flex' : 'none';
 
   const q = appState.weekly_quotas;
   ['mon','tue','wed','thu','fri','sat','sun'].forEach(day => {
@@ -624,6 +633,11 @@ async function grantBonus(minutes) {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ minutes })
   });
   if (res.ok) { appState = await res.json(); renderAll(); showToast(dict().toast_bonus); }
+}
+
+async function cancelBonus() {
+  const res = await fetch('/api/bonus', { method: 'DELETE' });
+  if (res.ok) { appState = await res.json(); renderAll(); showToast(dict().toast_bonus_cancelled); }
 }
 
 async function saveHomeWifi() {

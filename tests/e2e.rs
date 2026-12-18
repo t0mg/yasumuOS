@@ -7,10 +7,13 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 use std::thread;
 use std::time::Duration;
+
+/// SDL2 (`SDL_Init`/`SDL_Quit`) and process-wide `MOCK_TIME` are not thread-safe across parallel tests.
+static SDL_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn free_local_port() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -53,6 +56,7 @@ fn raw_http_request(addr: SocketAddr, method: &str, path: &str, body: Option<&st
 
 #[test]
 fn test_e2e_portal_api_and_headless_sdl2_launcher_screenshots() {
+    let _sdl_guard = SDL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     std::env::set_var("SDL_VIDEODRIVER", "dummy");
     std::env::set_var("SDL_AUDIODRIVER", "dummy");
     // 2026-11-18 15:00:00 UTC (Wednesday)
@@ -534,6 +538,174 @@ fn test_e2e_portal_cover_view_and_delete() {
     assert_eq!(code_get_after, 404);
     let (code_del_after, _, _) = raw_http_request(portal_addr, "DELETE", cover_url, None);
     assert_eq!(code_del_after, 404);
+
+    stop_flag.store(true, Ordering::Relaxed);
+    daemon_thread.join().unwrap();
+}
+
+#[test]
+fn test_e2e_on_device_extra_time_fuse_and_portal_bonus_cancel() {
+    let _sdl_guard = SDL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("SDL_VIDEODRIVER", "dummy");
+    std::env::set_var("SDL_AUDIODRIVER", "dummy");
+    // 2026-11-18 15:00:00 UTC (Wednesday)
+    std::env::set_var("MOCK_TIME", "1795014000");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let roms_dir = tmp.path().join("ROMS");
+    fs::create_dir_all(roms_dir.join("GBA")).unwrap();
+    fs::write(roms_dir.join("GBA/Astro Runner.gba"), b"gba-rom").unwrap();
+
+    let socket_path = data_dir.join("yasumu.sock");
+    let portal_addr = free_local_port();
+    let udp_addr = free_local_port();
+
+    let cfg = DaemonConfig {
+        data_dir: data_dir.clone(),
+        socket_path: socket_path.clone(),
+        rom_roots: vec![roms_dir.clone()],
+        catalogue_roots: vec![],
+        retroarch_udp: udp_addr,
+        portal_bind: portal_addr,
+        dev_mode: true,
+        scan_proc_for_retroarch: false,
+        start_portal_on_boot: true,
+    };
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let stop_clone = stop_flag.clone();
+    let daemon_thread = thread::spawn(move || {
+        run_daemon(cfg, Some(stop_clone)).unwrap();
+    });
+
+    for _ in 0..50 {
+        if socket_path.exists() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    thread::sleep(Duration::from_millis(50));
+
+    // Configure PIN + 0m quota so device is locked (QuotaReached)
+    let (code_pin, _, _) =
+        raw_http_request(portal_addr, "POST", "/api/pin", Some(r#"{"pin":"1234"}"#));
+    assert_eq!(code_pin, 200);
+    let (code_sched, _, _) = raw_http_request(
+        portal_addr,
+        "POST",
+        "/api/schedule",
+        Some(
+            r#"{"quota_enabled":true,"weekly_quotas":{"mon":0,"tue":0,"wed":0,"thu":0,"fri":0,"sat":0,"sun":0},"bedtime":{"enabled":true,"wake_time":"07:00","bed_time":"20:00"}}"#,
+        ),
+    );
+    assert_eq!(code_sched, 200);
+    let _ = send_ipc_request(&socket_path, &IpcRequest::StopPortal).unwrap();
+
+    // 1. Open portal via PIN, enter Extra Time (A), step +5m to 20 min (UP), confirm (A)
+    let shot_armed = tmp.path().join("extra_armed.png");
+    let shot_blown = tmp.path().join("extra_blown.png");
+    let script_path = tmp.path().join("fuse.script");
+    let script = format!(
+        "PRESS CONFIRM\n\
+         PRESS UP\n\
+         PRESS RIGHT\n\
+         PRESS UP\n\
+         PRESS UP\n\
+         PRESS RIGHT\n\
+         PRESS UP\n\
+         PRESS UP\n\
+         PRESS UP\n\
+         PRESS RIGHT\n\
+         PRESS UP\n\
+         PRESS UP\n\
+         PRESS UP\n\
+         PRESS UP\n\
+         PRESS CONFIRM\n\
+         PRESS CONFIRM\n\
+         PRESS UP\n\
+         SCREENSHOT {}\n\
+         PRESS CONFIRM\n",
+        shot_armed.display()
+    );
+    fs::write(&script_path, script).unwrap();
+    run_launcher(socket_path.clone(), None, Some(script_path)).unwrap();
+    assert!(shot_armed.is_file());
+
+    // Device should now be unlocked with 20m bonus, fuse spent, and portal closed
+    if let IpcResponse::Status { status } =
+        send_ipc_request(&socket_path, &IpcRequest::GetStatus).unwrap()
+    {
+        assert_eq!(status.lock_status, LockStatus::Unlocked);
+        assert_eq!(status.bonus_minutes_today, 20);
+        assert!(status.on_device_bonus_used);
+        assert!(!status.portal_active);
+    } else {
+        panic!("expected Status");
+    }
+
+    // 2. Re-open portal via PIN (without any phone connecting): fuse MUST remain blown
+    let resp = send_ipc_request(
+        &socket_path,
+        &IpcRequest::VerifyPinAndStartPortal {
+            pin: "1234".to_string(),
+        },
+    )
+    .unwrap();
+    assert!(matches!(resp, IpcResponse::PinResult { unlocked: true, .. }));
+    thread::sleep(Duration::from_millis(50));
+
+    // Opening portal screen + captive-portal redirect must NOT re-arm the fuse
+    let (code_204, _, _) = raw_http_request(portal_addr, "GET", "/generate_204", None);
+    assert_eq!(code_204, 302);
+    let second_grant =
+        send_ipc_request(&socket_path, &IpcRequest::GrantOnDeviceBonus { minutes: 15 }).unwrap();
+    assert!(
+        matches!(second_grant, IpcResponse::Error { .. }),
+        "second on-device grant must fail while fuse is blown"
+    );
+
+    // Render blown-fuse screen via launcher script (starts on ParentPortal, press A -> ExtraTime blown)
+    let blown_script = tmp.path().join("blown.script");
+    fs::write(
+        &blown_script,
+        format!("PRESS CONFIRM\nSCREENSHOT {}\nPRESS BACK\n", shot_blown.display()),
+    )
+    .unwrap();
+    run_launcher(socket_path.clone(), None, Some(blown_script)).unwrap();
+    assert!(shot_blown.is_file());
+
+    // 3. Phone loads GET / -> re-arms the fuse AND reports bonus_minutes_today=20, bonus_active=true
+    let (code_idx, _, _) = raw_http_request(portal_addr, "GET", "/", None);
+    assert_eq!(code_idx, 200);
+    if let IpcResponse::Status { status } =
+        send_ipc_request(&socket_path, &IpcRequest::GetStatus).unwrap()
+    {
+        assert!(
+            !status.on_device_bonus_used,
+            "loading Web Portal index must re-arm the fuse"
+        );
+    } else {
+        panic!("expected Status");
+    }
+
+    // 4. Phone grants +5m via POST /api/bonus -> 25m total, then cancels via DELETE /api/bonus -> 0m & locked
+    let (code_add, _, body_add) =
+        raw_http_request(portal_addr, "POST", "/api/bonus", Some(r#"{"minutes":5}"#));
+    assert_eq!(code_add, 200);
+    let parsed_add: serde_json::Value = serde_json::from_str(&body_add).unwrap();
+    assert_eq!(parsed_add["bonus_minutes_today"], serde_json::json!(25));
+    assert_eq!(parsed_add["bonus_active"], serde_json::json!(true));
+
+    let (code_del, _, body_del) = raw_http_request(portal_addr, "DELETE", "/api/bonus", None);
+    assert_eq!(code_del, 200);
+    let parsed_del: serde_json::Value = serde_json::from_str(&body_del).unwrap();
+    assert_eq!(parsed_del["bonus_minutes_today"], serde_json::json!(0));
+    assert_eq!(parsed_del["bonus_active"], serde_json::json!(false));
+    assert_eq!(
+        parsed_del["lock_status"]["kind"],
+        serde_json::json!("quota_reached")
+    );
 
     stop_flag.store(true, Ordering::Relaxed);
     daemon_thread.join().unwrap();

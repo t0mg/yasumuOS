@@ -841,16 +841,28 @@ impl UiCanvas {
         end_x
     }
 
-    /// Draws a centered row of hardware keycap + verb pairs along the bottom bar.
-    pub fn draw_keycap_row_centered(&mut self, pairs: &[(&str, &str)], center_y: f32, gap: f32) {
-        let total_w: f32 = pairs
+    /// Measures total rendered width of a keycap row with the adaptive gap logic used by `draw_keycap_row_centered`.
+    pub fn measure_keycap_row_width(&self, pairs: &[(&str, &str)], gap: f32) -> (f32, f32) {
+        let items_w: f32 = pairs
             .iter()
             .map(|(k, v)| self.measure_keycap_pair(k, v))
-            .sum::<f32>()
-            + gap * (pairs.len().saturating_sub(1) as f32);
+            .sum();
+        let gaps = pairs.len().saturating_sub(1) as f32;
+        let max_row_w = self.logical_width() - 32.0;
+        let effective_gap = if gaps > 0.0 && items_w + gap * gaps > max_row_w {
+            ((max_row_w - items_w) / gaps).max(10.0)
+        } else {
+            gap
+        };
+        (items_w + effective_gap * gaps, effective_gap)
+    }
+
+    /// Draws a centered row of hardware keycap + verb pairs along the bottom bar.
+    pub fn draw_keycap_row_centered(&mut self, pairs: &[(&str, &str)], center_y: f32, gap: f32) {
+        let (total_w, effective_gap) = self.measure_keycap_row_width(pairs, gap);
         let mut x = (self.logical_width() - total_w) * 0.5;
         for (k, v) in pairs {
-            x = self.draw_keycap_pair(x, center_y, k, v) + gap;
+            x = self.draw_keycap_pair(x, center_y, k, v) + effective_gap;
         }
     }
 

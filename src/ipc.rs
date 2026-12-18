@@ -16,6 +16,10 @@ pub struct DaemonStatus {
     pub effective_remaining_seconds: u64,
     pub quota_remaining_seconds: u64,
     pub played_seconds_today: u64,
+    #[serde(default)]
+    pub bonus_minutes_today: u32,
+    #[serde(default)]
+    pub on_device_bonus_used: bool,
     pub has_pin: bool,
     pub pin_lockout_remaining_seconds: u64,
     pub portal_active: bool,
@@ -41,6 +45,9 @@ pub enum IpcRequest {
     StartPortalFirstBoot,
     ForceOfflineAp,
     StopPortal,
+    GrantOnDeviceBonus {
+        minutes: u32,
+    },
     PrepareGameLaunch {
         game_id: String,
     },

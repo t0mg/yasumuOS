@@ -69,6 +69,8 @@ pub struct PortalStateResponse {
     pub home_wifi_ssid: Option<String>,
     pub lock_status: LockStatus,
     pub played_seconds_today: u64,
+    pub bonus_minutes_today: u32,
+    pub bonus_active: bool,
     pub quota_remaining_seconds: u64,
     pub effective_remaining_seconds: u64,
     pub quota_enabled: bool,
@@ -154,6 +156,14 @@ impl SharedDaemonContext {
         self.last_portal_activity_monotonic = self.time.monotonic_secs();
     }
 
+    /// Re-arms the one-time on-device extra-time fuse when a phone loads the Web Portal.
+    pub fn rearm_on_device_bonus_if_needed(&mut self) {
+        if self.store.rearm_on_device_bonus() {
+            let now = self.time.wall_clock_secs();
+            let _ = self.store.save_usage(now);
+        }
+    }
+
     pub fn is_update_in_progress(&self) -> bool {
         self.update.stage.is_active()
     }
@@ -213,6 +223,8 @@ impl SharedDaemonContext {
             home_wifi_ssid: self.store.config.home_wifi_ssid.clone(),
             lock_status: eval.lock_status,
             played_seconds_today: eval.played_seconds_today,
+            bonus_minutes_today: self.store.usage.bonus_minutes_today,
+            bonus_active: self.store.has_active_bonus(local.epoch_secs),
             quota_remaining_seconds: eval.quota_remaining_seconds,
             effective_remaining_seconds: eval.effective_remaining_seconds,
             quota_enabled: self.store.config.quota_enabled,
@@ -238,7 +250,10 @@ pub fn build_portal_router(ctx: SharedCtx) -> Router {
         .route("/api/sync-time", post(handle_sync_time))
         .route("/api/games", post(handle_update_games))
         .route("/api/schedule", post(handle_update_schedule))
-        .route("/api/bonus", post(handle_grant_bonus))
+        .route(
+            "/api/bonus",
+            post(handle_grant_bonus).delete(handle_cancel_bonus),
+        )
         .route("/api/pin", post(handle_update_pin))
         .route("/api/language", post(handle_update_language))
         .route("/api/logging", post(handle_update_logging))
@@ -273,6 +288,7 @@ async fn handle_index(State(ctx): State<SharedCtx>) -> impl IntoResponse {
     let initial_json = {
         let mut guard = ctx.lock().unwrap();
         guard.touch_activity();
+        guard.rearm_on_device_bonus_if_needed();
         let st = guard.build_portal_state();
         serde_json::to_string(&st)
             .unwrap_or_else(|_| "null".to_string())
@@ -305,6 +321,7 @@ async fn handle_captive_redirect(State(ctx): State<SharedCtx>) -> Response {
 async fn handle_get_state(State(ctx): State<SharedCtx>) -> Json<PortalStateResponse> {
     let mut guard = ctx.lock().unwrap();
     guard.touch_activity();
+    guard.rearm_on_device_bonus_if_needed();
     Json(guard.build_portal_state())
 }
 
@@ -320,6 +337,7 @@ async fn handle_sync_time(
     let dev_mode = {
         let mut guard = ctx.lock().unwrap();
         guard.touch_activity();
+        guard.store.rearm_on_device_bonus();
         guard.time.set_wall_clock_secs(new_epoch_secs);
         guard
             .store
@@ -394,6 +412,20 @@ async fn handle_grant_bonus(
     guard
         .store
         .grant_bonus_minutes(req.minutes.max(1).min(240), &local);
+    guard
+        .store
+        .save_usage(local.epoch_secs)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(guard.build_portal_state()))
+}
+
+async fn handle_cancel_bonus(
+    State(ctx): State<SharedCtx>,
+) -> Result<Json<PortalStateResponse>, (StatusCode, String)> {
+    let mut guard = ctx.lock().unwrap();
+    guard.touch_activity();
+    let local = guard.time.local_now(&guard.store.config.timezone);
+    guard.store.clear_bonus_today(&local);
     guard
         .store
         .save_usage(local.epoch_secs)

@@ -4,8 +4,8 @@ const I18N = {
     first_boot: 'First-boot setup: open System to set your 4-digit PIN, then approve games in Games.',
     pill_active: 'Controls On', pill_off: 'Control Disabled', pill_quota: "Time's Up", pill_bedtime: 'Bedtime', pill_clock: 'Clock Sync',
     st_unlocked: 'Remaining Today', st_unlimited: 'Unlimited Play', st_quota: "Time's Up", st_bedtime: 'Bedtime Active', st_clock: 'Clock Sync Required',
-    sub_played: 'Played', sub_bedtime: 'Bedtime', sub_bedtime_off: 'Bedtime off', sub_quota_off: 'No daily limit',
-    btn_bonus: '+15m Bonus Today', sec_history: '7-Day Activity', sec_top_games: 'Most Played',
+    sub_played: 'Played', sub_bonus: '+{m}m bonus', sub_bedtime: 'Bedtime', sub_bedtime_off: 'Bedtime off', sub_quota_off: 'No daily limit',
+    btn_bonus: '+5 min', btn_cancel_bonus: 'Cancel Bonus', sec_history: '7-Day Activity', sec_top_games: 'Most Played',
     sec_games: 'Allowed Games', btn_allow_all: 'Allow All', btn_block_all: 'Block All',
     ph_search: 'Filter games...', btn_edit: 'Edit', btn_save_games: 'Save Games', no_roms: 'No ROMs found.',
     sec_upload_rom: 'Upload ROM', upload_auto: 'Auto-detect system', btn_upload_rom: 'Choose Files', upload_busy: 'Uploading...', toast_uploaded: 'ROMs uploaded',
@@ -28,15 +28,15 @@ const I18N = {
     confirm_uninstall: 'Uninstall yasumuOS and restore stock muOS? Your ROMs and saves will not be touched.',
     update_banner: 'Update {v} available — open System →', sec_update: 'Software Update', btn_release_notes: 'Release notes ↗', btn_update_now: 'Update to {v}', update_checking: 'Checking...', update_ready: 'A new version of yasumuOS is ready to install.', update_downloading: 'Downloading update...', update_verifying: 'Verifying package...', update_installing: 'Installing update...', update_rebooting: 'Rebooting device... You can close this page.', toast_up_to_date: 'Up to date', toast_update_check_err: 'Could not check for updates',
     err_update_download: 'Download failed. Check your Wi-Fi connection and try again.', err_update_checksum: 'Checksum verification failed. Update aborted.', err_update_archive: 'Could not extract update archive.', err_update_binary: 'Update binary verification failed.', err_update_install: 'Installation failed.', err_update_generic: 'Update failed.',
-    toast_saved: 'Saved', toast_bonus: '+15m granted', toast_pin: 'PIN updated', toast_wifi: 'Wi-Fi updated', toast_muos: 'Switching to muOS...', toast_poweroff: 'Powering off...', toast_uninstall: 'Uninstalling & rebooting...'
+    toast_saved: 'Saved', toast_bonus: '+5 min granted', toast_bonus_cancelled: 'Bonus cancelled', toast_pin: 'PIN updated', toast_wifi: 'Wi-Fi updated', toast_muos: 'Switching to muOS...', toast_poweroff: 'Powering off...', toast_uninstall: 'Uninstalling & rebooting...'
   },
   fr: {
     tab_overview: 'Aperçu', tab_games: 'Jeux', tab_schedule: 'Horaires', tab_system: 'Système',
     first_boot: 'Premier démarrage : définissez votre code PIN dans Système, puis autorisez des jeux dans Jeux.',
     pill_active: 'Contrôle actif', pill_off: 'Contrôle désactivé', pill_quota: 'Temps écoulé', pill_bedtime: 'Coucher actif', pill_clock: 'Synchro horloge',
     st_unlocked: "Restant aujourd'hui", st_unlimited: 'Jeu illimité', st_quota: 'Temps écoulé', st_bedtime: 'Heure du coucher', st_clock: 'Synchro horloge',
-    sub_played: 'Joué', sub_bedtime: 'Coucher', sub_bedtime_off: 'Coucher désactivé', sub_quota_off: 'Sans limite',
-    btn_bonus: '+15 min Bonus', sec_history: 'Activité sur 7 jours', sec_top_games: 'Les plus joués',
+    sub_played: 'Joué', sub_bonus: '+{m} min bonus', sub_bedtime: 'Coucher', sub_bedtime_off: 'Coucher désactivé', sub_quota_off: 'Sans limite',
+    btn_bonus: '+5 min', btn_cancel_bonus: 'Annuler le bonus', sec_history: 'Activité sur 7 jours', sec_top_games: 'Les plus joués',
     sec_games: 'Jeux autorisés', btn_allow_all: 'Tout autoriser', btn_block_all: 'Tout bloquer',
     ph_search: 'Filtrer les jeux...', btn_edit: 'Éditer', btn_save_games: 'Enregistrer les jeux', no_roms: 'Aucune ROM trouvée.',
     sec_upload_rom: 'Importer une ROM', upload_auto: 'Système auto', btn_upload_rom: 'Choisir des fichiers', upload_busy: 'Envoi en cours...', toast_uploaded: 'ROMs importées',
@@ -59,15 +59,15 @@ const I18N = {
     confirm_uninstall: 'Désinstaller yasumuOS et restaurer muOS d\'origine ? Vos ROMs et sauvegardes ne seront pas touchées.',
     update_banner: 'Mise à jour {v} disponible — ouvrir Système →', sec_update: 'Mise à jour logicielle', btn_release_notes: 'Notes de version ↗', btn_update_now: 'Mettre à jour vers {v}', update_checking: 'Vérification...', update_ready: 'Une nouvelle version de yasumuOS est prête à être installée.', update_downloading: 'Téléchargement en cours...', update_verifying: 'Vérification du paquet...', update_installing: 'Installation en cours...', update_rebooting: 'Redémarrage de la console... Vous pouvez fermer cette page.', toast_up_to_date: 'Déjà à jour', toast_update_check_err: 'Impossible de vérifier les mises à jour',
     err_update_download: 'Échec du téléchargement. Vérifiez votre connexion Wi-Fi et réessayez.', err_update_checksum: 'Échec de la vérification d\'intégrité. Mise à jour annulée.', err_update_archive: 'Impossible d\'extraire l\'archive de mise à jour.', err_update_binary: 'Échec de la vérification du binaire.', err_update_install: 'Échec de l\'installation.', err_update_generic: 'Échec de la mise à jour.',
-    toast_saved: 'Enregistré', toast_bonus: '+15 min ajoutées', toast_pin: 'Code PIN enregistré', toast_wifi: 'Wi-Fi enregistré', toast_muos: 'Retour vers muOS...', toast_poweroff: 'Extinction...', toast_uninstall: 'Désinstallation et redémarrage...'
+    toast_saved: 'Enregistré', toast_bonus: '+5 min ajoutées', toast_bonus_cancelled: 'Bonus annulé', toast_pin: 'Code PIN enregistré', toast_wifi: 'Wi-Fi enregistré', toast_muos: 'Retour vers muOS...', toast_poweroff: 'Extinction...', toast_uninstall: 'Désinstallation et redémarrage...'
   },
   es: {
     tab_overview: 'Resumen', tab_games: 'Juegos', tab_schedule: 'Horarios', tab_system: 'Sistema',
     first_boot: 'Primer inicio: configura tu PIN de 4 dígitos en Sistema y aprueba juegos en Juegos.',
     pill_active: 'Control activo', pill_off: 'Control desactivado', pill_quota: 'Tiempo agotado', pill_bedtime: 'Dormir', pill_clock: 'Ajustar reloj',
     st_unlocked: 'Restante hoy', st_unlimited: 'Juego ilimitado', st_quota: 'Tiempo agotado', st_bedtime: 'Hora de dormir', st_clock: 'Ajustar reloj',
-    sub_played: 'Jugado', sub_bedtime: 'Dormir', sub_bedtime_off: 'Sin horario nocturno', sub_quota_off: 'Sin límite diario',
-    btn_bonus: '+15 min Extra', sec_history: 'Actividad (7 días)', sec_top_games: 'Más jugados',
+    sub_played: 'Jugado', sub_bonus: '+{m} min extra', sub_bedtime: 'Dormir', sub_bedtime_off: 'Sin horario nocturno', sub_quota_off: 'Sin límite diario',
+    btn_bonus: '+5 min', btn_cancel_bonus: 'Cancelar extra', sec_history: 'Actividad (7 días)', sec_top_games: 'Más jugados',
     sec_games: 'Juegos permitidos', btn_allow_all: 'Todos', btn_block_all: 'Ninguno',
     ph_search: 'Filtrar juegos...', btn_edit: 'Editar', btn_save_games: 'Guardar juegos', no_roms: 'No se encontraron ROMs.',
     sec_upload_rom: 'Subir ROM', upload_auto: 'Detectar sistema', btn_upload_rom: 'Elegir archivos', upload_busy: 'Subiendo...', toast_uploaded: 'ROMs subidas',
@@ -90,15 +90,15 @@ const I18N = {
     confirm_uninstall: '¿Desinstalar yasumuOS y restaurar muOS original? Tus ROMs y partidas no se borrarán.',
     update_banner: 'Actualización {v} disponible — abrir Sistema →', sec_update: 'Actualización de software', btn_release_notes: 'Notas de la versión ↗', btn_update_now: 'Actualizar a {v}', update_checking: 'Comprobando...', update_ready: 'Hay una nueva versión de yasumuOS lista para instalar.', update_downloading: 'Descargando actualización...', update_verifying: 'Verificando paquete...', update_installing: 'Instalando actualización...', update_rebooting: 'Reiniciando consola... Puedes cerrar esta página.', toast_up_to_date: 'Actualizado', toast_update_check_err: 'No se pudieron buscar actualizaciones',
     err_update_download: 'Error al descargar. Comprueba tu Wi-Fi e inténtalo de nuevo.', err_update_checksum: 'Error de verificación de suma de comprobación. Actualización cancelada.', err_update_archive: 'No se pudo extraer el archivo de actualización.', err_update_binary: 'Error al verificar el binario de actualización.', err_update_install: 'Error en la instalación.', err_update_generic: 'Error al actualizar.',
-    toast_saved: 'Guardado', toast_bonus: '+15 min añadidos', toast_pin: 'PIN actualizado', toast_wifi: 'Wi-Fi guardado', toast_muos: 'Volviendo a muOS...', toast_poweroff: 'Apagando...', toast_uninstall: 'Desinstalando y reiniciando...'
+    toast_saved: 'Guardado', toast_bonus: '+5 min añadidos', toast_bonus_cancelled: 'Tiempo extra cancelado', toast_pin: 'PIN actualizado', toast_wifi: 'Wi-Fi guardado', toast_muos: 'Volviendo a muOS...', toast_poweroff: 'Apagando...', toast_uninstall: 'Desinstalando y reiniciando...'
   },
   de: {
     tab_overview: 'Übersicht', tab_games: 'Spiele', tab_schedule: 'Zeiten', tab_system: 'System',
     first_boot: 'Ersteinrichtung: Lege unter System deinen 4-stelligen PIN fest und gib Spiele frei.',
     pill_active: 'Limit aktiv', pill_off: 'Limit deaktiviert', pill_quota: 'Zeit vorbei', pill_bedtime: 'Schlafzeit', pill_clock: 'Uhrzeit prüfen',
     st_unlocked: 'Heute verbleibend', st_unlimited: 'Unbegrenzt', st_quota: 'Zeit vorbei', st_bedtime: 'Schlafenszeit', st_clock: 'Uhrzeit prüfen',
-    sub_played: 'Gespielt', sub_bedtime: 'Schlafzeit', sub_bedtime_off: 'Schlafzeit aus', sub_quota_off: 'Kein Tageslimit',
-    btn_bonus: '+15 Min Bonus', sec_history: 'Aktivität (7 Tage)', sec_top_games: 'Meistgespielt',
+    sub_played: 'Gespielt', sub_bonus: '+{m} Min Bonus', sub_bedtime: 'Schlafzeit', sub_bedtime_off: 'Schlafzeit aus', sub_quota_off: 'Kein Tageslimit',
+    btn_bonus: '+5 Min', btn_cancel_bonus: 'Bonus entfernen', sec_history: 'Aktivität (7 Tage)', sec_top_games: 'Meistgespielt',
     sec_games: 'Freigegebene Spiele', btn_allow_all: 'Alle', btn_block_all: 'Keine',
     ph_search: 'Spiele filtern...', btn_edit: 'Bearbeiten', btn_save_games: 'Spiele speichern', no_roms: 'Keine ROMs gefunden.',
     sec_upload_rom: 'ROM hochladen', upload_auto: 'System automatisch', btn_upload_rom: 'Dateien wählen', upload_busy: 'Wird hochgeladen...', toast_uploaded: 'ROMs hochgeladen',
@@ -121,15 +121,15 @@ const I18N = {
     confirm_uninstall: 'yasumuOS deinstallieren und Standard-muOS wiederherstellen? ROMs und Spielstände bleiben erhalten.',
     update_banner: 'Update {v} verfügbar — System öffnen →', sec_update: 'Software-Update', btn_release_notes: 'Versionshinweise ↗', btn_update_now: 'Auf {v} aktualisieren', update_checking: 'Suche...', update_ready: 'Eine neue Version von yasumuOS ist zur Installation bereit.', update_downloading: 'Update wird heruntergeladen...', update_verifying: 'Paket wird geprüft...', update_installing: 'Update wird installiert...', update_rebooting: 'Gerät wird neu gestartet... Du kannst diese Seite schließen.', toast_up_to_date: 'Auf dem neuesten Stand', toast_update_check_err: 'Update-Prüfung fehlgeschlagen',
     err_update_download: 'Download fehlgeschlagen. WLAN prüfen und erneut versuchen.', err_update_checksum: 'Prüfsummenprüfung fehlgeschlagen. Update abgebrochen.', err_update_archive: 'Update-Archiv konnte nicht entpackt werden.', err_update_binary: 'Überprüfung der Update-Datei fehlgeschlagen.', err_update_install: 'Installation fehlgeschlagen.', err_update_generic: 'Update fehlgeschlagen.',
-    toast_saved: 'Gespeichert', toast_bonus: '+15 Min hinzugefügt', toast_pin: 'PIN aktualisiert', toast_wifi: 'WLAN gespeichert', toast_muos: 'Wechsle zu muOS...', toast_poweroff: 'Fahre herunter...', toast_uninstall: 'Deinstalliere & starte neu...'
+    toast_saved: 'Gespeichert', toast_bonus: '+5 Min hinzugefügt', toast_bonus_cancelled: 'Bonus entfernt', toast_pin: 'PIN aktualisiert', toast_wifi: 'WLAN gespeichert', toast_muos: 'Wechsle zu muOS...', toast_poweroff: 'Fahre herunter...', toast_uninstall: 'Deinstalliere & starte neu...'
   },
   ja: {
     tab_overview: 'ホーム', tab_games: 'ゲーム', tab_schedule: '時間設定', tab_system: 'システム',
     first_boot: '初回設定：システムで4桁のPINを設定し、ゲームタブで遊ぶゲームを選んでください。',
     pill_active: '制限オン', pill_off: '制限オフ', pill_quota: '時間切れ', pill_bedtime: 'おやすみ中', pill_clock: '時計同期',
     st_unlocked: '今日の残り時間', st_unlimited: '制限なし', st_quota: 'おわり', st_bedtime: 'おやすみ時間', st_clock: '時計の同期が必要',
-    sub_played: 'プレイ済み', sub_bedtime: 'おやすみ', sub_bedtime_off: 'おやすみオフ', sub_quota_off: '時間制限なし',
-    btn_bonus: '+15分 延長', sec_history: '過去7日間の記録', sec_top_games: 'よく遊ぶゲーム',
+    sub_played: 'プレイ済み', sub_bonus: '+{m}分 延長', sub_bedtime: 'おやすみ', sub_bedtime_off: 'おやすみオフ', sub_quota_off: '時間制限なし',
+    btn_bonus: '+5分', btn_cancel_bonus: '延長を取り消す', sec_history: '過去7日間の記録', sec_top_games: 'よく遊ぶゲーム',
     sec_games: '許可されたゲーム', btn_allow_all: 'すべて許可', btn_block_all: 'すべて禁止',
     ph_search: 'ゲームを検索...', btn_edit: '編集', btn_save_games: 'ゲームを保存', no_roms: 'ROMが見つかりません。',
     sec_upload_rom: 'ROMを追加', upload_auto: '機種を自動判定', btn_upload_rom: 'ファイルを選択', upload_busy: '送信中...', toast_uploaded: 'ROMを追加しました',
@@ -152,15 +152,15 @@ const I18N = {
     confirm_uninstall: 'yasumuOSを削除して標準のmuOSに戻しますか？ROMやセーブデータは消えません。',
     update_banner: 'アップデート {v} があります — システムを開く →', sec_update: 'ソフトウェアアップデート', btn_release_notes: 'リリースノート ↗', btn_update_now: '{v} にアップデート', update_checking: '確認中...', update_ready: '新しいバージョンのyasumuOSをインストールできます。', update_downloading: 'ダウンロード中...', update_verifying: 'パッケージを検証中...', update_installing: 'インストール中...', update_rebooting: '再起動しています... このページは閉じて構いません。', toast_up_to_date: '最新です', toast_update_check_err: 'アップデートを確認できませんでした',
     err_update_download: 'ダウンロードに失敗しました。Wi-Fi接続を確認して再試行してください。', err_update_checksum: 'チェックサム検証に失敗しました。アップデートを中止しました。', err_update_archive: 'アップデートアーカイブを展開できませんでした。', err_update_binary: 'アップデートバイナリの検証に失敗しました。', err_update_install: 'インストールに失敗しました。', err_update_generic: 'アップデートに失敗しました。',
-    toast_saved: '保存しました', toast_bonus: '+15分延長しました', toast_pin: 'PINを更新しました', toast_wifi: 'Wi-Fiを保存しました', toast_muos: 'muOSへ切り替えます...', toast_poweroff: '電源を切っています...', toast_uninstall: '削除して再起動しています...'
+    toast_saved: '保存しました', toast_bonus: '+5分延長しました', toast_bonus_cancelled: '延長を取り消しました', toast_pin: 'PINを更新しました', toast_wifi: 'Wi-Fiを保存しました', toast_muos: 'muOSへ切り替えます...', toast_poweroff: '電源を切っています...', toast_uninstall: '削除して再起動しています...'
   },
   zh: {
     tab_overview: '概览', tab_games: '游戏', tab_schedule: '时长', tab_system: '系统',
     first_boot: '首次设置：请在“系统”中设置 4 位 PIN 码，然后在“游戏”中选择允许游玩的游戏。',
     pill_active: '限制已开启', pill_off: '限制已关闭', pill_quota: '时间已用完', pill_bedtime: '休息时间', pill_clock: '同步时钟',
     st_unlocked: '今日剩余', st_unlimited: '不限时游玩', st_quota: '时间到了', st_bedtime: '休息时间', st_clock: '需要校准时间',
-    sub_played: '已玩', sub_bedtime: '休息', sub_bedtime_off: '未设休息时间', sub_quota_off: '无每日限额',
-    btn_bonus: '延长 15 分钟', sec_history: '近 7 天记录', sec_top_games: '常玩游戏',
+    sub_played: '已玩', sub_bonus: '已延长 {m} 分钟', sub_bedtime: '休息', sub_bedtime_off: '未设休息时间', sub_quota_off: '无每日限额',
+    btn_bonus: '+5 分钟', btn_cancel_bonus: '取消延长', sec_history: '近 7 天记录', sec_top_games: '常玩游戏',
     sec_games: '允许的游戏', btn_allow_all: '全部允许', btn_block_all: '全部禁用',
     ph_search: '搜索游戏...', btn_edit: '编辑', btn_save_games: '保存游戏', no_roms: '未找到游戏文件。',
     sec_upload_rom: '上传 ROM', upload_auto: '自动识别平台', btn_upload_rom: '选择文件', upload_busy: '正在上传...', toast_uploaded: 'ROM 已上传',
@@ -183,6 +183,6 @@ const I18N = {
     confirm_uninstall: '卸载 yasumuOS 并恢复原版 muOS？你的 ROM 和存档不会被删除。',
     update_banner: '发现新版本 {v} — 前往系统 →', sec_update: '软件更新', btn_release_notes: '更新日志 ↗', btn_update_now: '更新至 {v}', update_checking: '正在检查...', update_ready: 'yasumuOS 新版本已准备好安装。', update_downloading: '正在下载更新...', update_verifying: '正在校验安装包...', update_installing: '正在安装更新...', update_rebooting: '正在重启设备... 您可以关闭此页面。', toast_up_to_date: '已是最新版本', toast_update_check_err: '无法检查更新',
     err_update_download: '下载失败，请检查 Wi-Fi 连接后重试。', err_update_checksum: '校验和验证失败，已中止更新。', err_update_archive: '无法解压更新压缩包。', err_update_binary: '更新程序验证失败。', err_update_install: '安装失败。', err_update_generic: '更新失败。',
-    toast_saved: '已保存', toast_bonus: '已延长 15 分钟', toast_pin: 'PIN 码已更新', toast_wifi: 'Wi-Fi 已保存', toast_muos: '正在切换到 muOS...', toast_poweroff: '正在关机...', toast_uninstall: '正在卸载并重启...'
+    toast_saved: '已保存', toast_bonus: '已延长 5 分钟', toast_bonus_cancelled: '已取消延长', toast_pin: 'PIN 码已更新', toast_wifi: 'Wi-Fi 已保存', toast_muos: '正在切换到 muOS...', toast_poweroff: '正在关机...', toast_uninstall: '正在卸载并重启...'
   }
 };

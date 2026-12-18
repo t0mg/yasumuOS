@@ -39,6 +39,12 @@ impl Default for WeeklyQuotas {
 /// Maximum configurable daily play-time quota in minutes (4 hours).
 pub const MAX_DAILY_QUOTA_MINUTES: u32 = 240;
 
+/// On-device one-time emergency extra time ("fuse") bounds in minutes.
+pub const ON_DEVICE_BONUS_MIN_MINUTES: u32 = 5;
+pub const ON_DEVICE_BONUS_MAX_MINUTES: u32 = 60;
+pub const ON_DEVICE_BONUS_STEP_MINUTES: u32 = 5;
+pub const ON_DEVICE_BONUS_DEFAULT_MINUTES: u32 = 15;
+
 impl WeeklyQuotas {
     pub fn clamped(&self) -> Self {
         Self {
@@ -186,6 +192,9 @@ pub struct UsageState {
     pub history: BTreeMap<String, u64>,
     #[serde(default)]
     pub game_play_seconds: BTreeMap<String, u64>,
+    /// True once the on-device emergency extra-time fuse has been spent; only cleared when a phone loads the Web Portal.
+    #[serde(default)]
+    pub on_device_bonus_used: bool,
 }
 
 impl Default for UsageState {
@@ -202,6 +211,7 @@ impl Default for UsageState {
             pin_lockout_until: 0,
             history: BTreeMap::new(),
             game_play_seconds: BTreeMap::new(),
+            on_device_bonus_used: false,
         }
     }
 }
@@ -498,6 +508,61 @@ impl StateStore {
                 _ => {}
             }
         }
+    }
+
+    /// Consumes the one-time on-device extra-time fuse (`5..=60` min in 5-min steps).
+    /// Fails if already spent or if the device is clock-sync / tamper locked.
+    pub fn use_on_device_bonus(&mut self, minutes: u32, local: &LocalTimeInfo) -> Result<()> {
+        if self.tamper_error.is_some() || self.clock_rollback_detected {
+            bail!("clock sync required before granting extra time");
+        }
+        if self.usage.on_device_bonus_used {
+            bail!("on-device extra time already used; connect Web Portal to re-arm");
+        }
+        if minutes < ON_DEVICE_BONUS_MIN_MINUTES
+            || minutes > ON_DEVICE_BONUS_MAX_MINUTES
+            || minutes % ON_DEVICE_BONUS_STEP_MINUTES != 0
+        {
+            bail!(
+                "extra time must be between {} and {} minutes in {}-minute steps",
+                ON_DEVICE_BONUS_MIN_MINUTES,
+                ON_DEVICE_BONUS_MAX_MINUTES,
+                ON_DEVICE_BONUS_STEP_MINUTES
+            );
+        }
+        self.grant_bonus_minutes(minutes, local);
+        self.usage.on_device_bonus_used = true;
+        Ok(())
+    }
+
+    /// Re-arms the one-time on-device extra-time fuse (called when a phone loads the Web Portal).
+    /// Returns `true` if the state changed from spent to armed.
+    pub fn rearm_on_device_bonus(&mut self) -> bool {
+        if self.usage.on_device_bonus_used {
+            self.usage.on_device_bonus_used = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Cancels all bonus play time and any active bedtime snooze granted today.
+    pub fn clear_bonus_today(&mut self, local: &LocalTimeInfo) {
+        self.rollover_date_if_needed(local);
+        self.usage.bonus_minutes_today = 0;
+        self.usage.bedtime_snooze_until_epoch = None;
+        self.usage.warned_5m_today = false;
+        self.usage.warned_1m_today = false;
+    }
+
+    /// Returns `true` if today has any granted bonus minutes or an active bedtime snooze.
+    pub fn has_active_bonus(&self, now_epoch: i64) -> bool {
+        self.usage.bonus_minutes_today > 0
+            || self
+                .usage
+                .bedtime_snooze_until_epoch
+                .map(|until| now_epoch < until)
+                .unwrap_or(false)
     }
 
     /// Returns `(is_bedtime_active, seconds_until_bedtime_if_awake)`.
@@ -908,5 +973,68 @@ mod tests {
         let eval_unrestricted = store.evaluate(&local_night, true);
         assert_eq!(eval_unrestricted.lock_status, LockStatus::Unlocked);
         assert_eq!(eval_unrestricted.effective_remaining_seconds, u64::MAX);
+    }
+
+    #[test]
+    fn test_on_device_bonus_fuse_and_cancel_bonus() {
+        let dir = tempdir().unwrap();
+        // 2026-11-18 20:10:00 UTC (Wednesday, during bedtime)
+        let t0 = 1795032600i64;
+        let mut store = StateStore::load_or_init(dir.path(), &[], t0).unwrap();
+        store.config.set_pin("1234").unwrap();
+        store.config.weekly_quotas.wed = 0; // Quota also exhausted
+        store.save_all(t0).unwrap();
+
+        let local0 = local_time_from_epoch(t0, "UTC");
+        assert!(matches!(
+            store.evaluate(&local0, false).lock_status,
+            LockStatus::BedtimeActive { .. }
+        ));
+
+        // Invalid durations rejected
+        assert!(store.use_on_device_bonus(0, &local0).is_err());
+        assert!(store.use_on_device_bonus(7, &local0).is_err());
+        assert!(store.use_on_device_bonus(65, &local0).is_err());
+        assert!(!store.usage.on_device_bonus_used);
+
+        // Valid 25-min fuse unlocks both quota and bedtime, marks fuse spent
+        store.use_on_device_bonus(25, &local0).unwrap();
+        store.save_usage(t0).unwrap();
+        assert!(store.usage.on_device_bonus_used);
+        assert_eq!(store.usage.bonus_minutes_today, 25);
+        assert!(store.has_active_bonus(t0));
+        let eval = store.evaluate(&local0, false);
+        assert_eq!(eval.lock_status, LockStatus::Unlocked);
+        assert_eq!(eval.effective_remaining_seconds, 25 * 60);
+
+        // Second on-device grant rejected while fuse is blown
+        assert!(store.use_on_device_bonus(15, &local0).is_err());
+
+        // Survives disk reload AND midnight rollover without re-arming
+        let mut reloaded = StateStore::load_or_init(dir.path(), &[], t0 + 60).unwrap();
+        assert!(reloaded.usage.on_device_bonus_used);
+        let next_day = local_time_from_epoch(t0 + 24 * 3600, "UTC");
+        reloaded.rollover_date_if_needed(&next_day);
+        assert!(
+            reloaded.usage.on_device_bonus_used,
+            "midnight rollover must not re-arm the emergency fuse"
+        );
+        assert_eq!(reloaded.usage.bonus_minutes_today, 0);
+
+        // Cancelling bonus immediately clears both bonus minutes and bedtime snooze
+        store.clear_bonus_today(&local0);
+        assert_eq!(store.usage.bonus_minutes_today, 0);
+        assert!(!store.has_active_bonus(t0));
+        assert!(matches!(
+            store.evaluate(&local0, false).lock_status,
+            LockStatus::BedtimeActive { .. }
+        ));
+
+        // Re-arming via Web Portal allows using the fuse again
+        assert!(store.rearm_on_device_bonus());
+        assert!(!store.rearm_on_device_bonus()); // idempotent
+        store.use_on_device_bonus(10, &local0).unwrap();
+        assert_eq!(store.usage.bonus_minutes_today, 10);
+        assert!(store.usage.on_device_bonus_used);
     }
 }

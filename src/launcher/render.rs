@@ -1,6 +1,6 @@
 use super::LauncherApp;
 use crate::qrcode::QrCode;
-use crate::state::LockStatus;
+use crate::state::{LockStatus, ON_DEVICE_BONUS_MAX_MINUTES, ON_DEVICE_BONUS_MIN_MINUTES};
 use crate::ui_renderer::{
     FontKind, AMBER_GOLD, CANVAS_BASE, CRIMSON_ROSE, EMERALD_GREEN, HAIRLINE, NOCTURNE_INDIGO,
     SIGNAL_ORANGE, SURFACE_KEYCAP, SURFACE_MATTE, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
@@ -915,6 +915,8 @@ impl LauncherApp {
         self.ui
             .draw_top_bar(None, self.status.battery_percent, self.status.battery_charging);
 
+        let show_extra_time = self.can_open_extra_time();
+
         if self.status.portal_mode == "connecting" {
             self.ui.draw_text_centered(
                 tr.portal_connecting_title,
@@ -939,11 +941,23 @@ impl LauncherApp {
                 0.01,
                 TEXT_SECONDARY,
             );
-            self.ui.draw_keycap_row_centered(
-                &[("B", tr.key_close_portal), ("X", tr.key_exit_muos)],
-                y_bar,
-                28.0,
-            );
+            if show_extra_time {
+                self.ui.draw_keycap_row_centered(
+                    &[
+                        ("A", tr.key_extra_time),
+                        ("B", tr.key_close_portal),
+                        ("X", tr.key_exit_muos),
+                    ],
+                    y_bar,
+                    24.0,
+                );
+            } else {
+                self.ui.draw_keycap_row_centered(
+                    &[("B", tr.key_close_portal), ("X", tr.key_exit_muos)],
+                    y_bar,
+                    28.0,
+                );
+            }
             return;
         }
 
@@ -998,15 +1012,28 @@ impl LauncherApp {
                 TEXT_MUTED,
             );
 
-            self.ui.draw_keycap_row_centered(
-                &[
-                    ("B", tr.key_close_portal),
-                    ("Y", tr.key_offline_ap),
-                    ("X", tr.key_exit_muos),
-                ],
-                y_bar,
-                22.0,
-            );
+            if show_extra_time {
+                self.ui.draw_keycap_row_centered(
+                    &[
+                        ("A", tr.key_extra_time),
+                        ("B", tr.key_close_portal),
+                        ("Y", tr.key_offline_ap),
+                        ("X", tr.key_exit_muos),
+                    ],
+                    y_bar,
+                    18.0,
+                );
+            } else {
+                self.ui.draw_keycap_row_centered(
+                    &[
+                        ("B", tr.key_close_portal),
+                        ("Y", tr.key_offline_ap),
+                        ("X", tr.key_exit_muos),
+                    ],
+                    y_bar,
+                    22.0,
+                );
+            }
             return;
         }
 
@@ -1103,11 +1130,259 @@ impl LauncherApp {
             TEXT_MUTED,
         );
 
-        self.ui.draw_keycap_row_centered(
-            &[("B", tr.key_close_portal), ("X", tr.key_exit_muos)],
-            y_bar,
-            32.0,
+        if show_extra_time {
+            self.ui.draw_keycap_row_centered(
+                &[
+                    ("A", tr.key_extra_time),
+                    ("B", tr.key_close_portal),
+                    ("X", tr.key_exit_muos),
+                ],
+                y_bar,
+                24.0,
+            );
+        } else {
+            self.ui.draw_keycap_row_centered(
+                &[("B", tr.key_close_portal), ("X", tr.key_exit_muos)],
+                y_bar,
+                32.0,
+            );
+        }
+    }
+
+    pub(super) fn render_extra_time(&mut self, minutes: u32) {
+        let tr = self.tr();
+        let vw = self.ui.logical_width();
+        let vh = self.ui.logical_height();
+        let cx = vw * 0.5;
+        let cy = vh * 0.5;
+        let y_bar = vh - 40.0;
+        let max_note_w = vw.min(640.0) - 96.0;
+
+        self.ui.draw_ambient_bg(AMBER_GOLD, 0.18);
+        self.ui
+            .draw_top_bar(None, self.status.battery_percent, self.status.battery_charging);
+
+        if self.status.on_device_bonus_used {
+            self.ui.draw_text_centered(
+                tr.extra_time_title,
+                cx,
+                cy - 36.0,
+                FontKind::SansExtraBold,
+                38.0,
+                0.05,
+                AMBER_GOLD,
+            );
+            self.ui.draw_text_centered(
+                tr.extra_time_used_title,
+                cx,
+                cy + 14.0,
+                FontKind::SansRegular,
+                21.0,
+                0.01,
+                TEXT_PRIMARY,
+            );
+            let (l1, l2) = self.wrap_text_two_lines_px(
+                tr.extra_time_used_sub,
+                FontKind::SansRegular,
+                17.5,
+                0.01,
+                max_note_w,
+            );
+            self.ui.draw_text_centered(
+                &l1,
+                cx,
+                cy + 54.0,
+                FontKind::SansRegular,
+                17.5,
+                0.01,
+                TEXT_MUTED,
+            );
+            if !l2.is_empty() {
+                self.ui.draw_text_centered(
+                    &l2,
+                    cx,
+                    cy + 78.0,
+                    FontKind::SansRegular,
+                    17.5,
+                    0.01,
+                    TEXT_MUTED,
+                );
+            }
+            self.ui
+                .draw_keycap_row_centered(&[("B", tr.key_back)], y_bar, 32.0);
+            return;
+        }
+
+        // Armed emergency fuse: centered Amber Gold tumbler matching the PIN screen
+        self.ui.draw_text_centered(
+            tr.extra_time_title,
+            cx,
+            cy - 102.0,
+            FontKind::SansExtraBold,
+            34.0,
+            0.05,
+            AMBER_GOLD,
         );
+
+        let value_str = format!("+{}{}", minutes, tr.extra_time_unit);
+        let text_w = self
+            .ui
+            .measure_text(&value_str, FontKind::MonoBold, 40.0, 0.01);
+        let box_w = (text_w + 68.0).max(220.0);
+        let box_h = 96.0f32;
+        let box_x = cx - box_w * 0.5;
+        let box_y = cy - 52.0;
+
+        self.ui
+            .fill_rounded_rect(box_x, box_y, box_w, box_h, 14.0, SURFACE_MATTE, 255);
+        self.ui
+            .fill_rounded_rect(box_x, box_y, box_w, box_h, 14.0, AMBER_GOLD, 46);
+        self.ui
+            .stroke_rounded_rect(box_x, box_y, box_w, box_h, 14.0, 3.2, AMBER_GOLD, 255);
+
+        let up_alpha = if minutes < ON_DEVICE_BONUS_MAX_MINUTES {
+            255
+        } else {
+            64
+        };
+        let dn_alpha = if minutes > ON_DEVICE_BONUS_MIN_MINUTES {
+            255
+        } else {
+            64
+        };
+        self.ui.fill_triangle(
+            (cx, box_y - 16.0),
+            (cx - 9.0, box_y - 5.0),
+            (cx + 9.0, box_y - 5.0),
+            AMBER_GOLD,
+            up_alpha,
+        );
+        self.ui.fill_triangle(
+            (cx, box_y + box_h + 16.0),
+            (cx - 9.0, box_y + box_h + 5.0),
+            (cx + 9.0, box_y + box_h + 5.0),
+            AMBER_GOLD,
+            dn_alpha,
+        );
+
+        self.ui.draw_text_centered(
+            &value_str,
+            cx,
+            box_y + 62.0,
+            FontKind::MonoBold,
+            40.0,
+            0.01,
+            TEXT_PRIMARY,
+        );
+
+        let (n1, n2) = self.wrap_text_two_lines_px(
+            tr.extra_time_note,
+            FontKind::SansRegular,
+            17.5,
+            0.01,
+            max_note_w,
+        );
+        self.ui.draw_text_centered(
+            &n1,
+            cx,
+            cy + 94.0,
+            FontKind::SansRegular,
+            17.5,
+            0.01,
+            TEXT_MUTED,
+        );
+        if !n2.is_empty() {
+            self.ui.draw_text_centered(
+                &n2,
+                cx,
+                cy + 118.0,
+                FontKind::SansRegular,
+                17.5,
+                0.01,
+                TEXT_MUTED,
+            );
+        }
+
+        self.ui.draw_keycap_row_centered(
+            &[
+                ("UP/DN", tr.key_amount),
+                ("A", tr.key_confirm),
+                ("B", tr.key_back),
+            ],
+            y_bar,
+            28.0,
+        );
+    }
+
+    /// Wraps `text` into at most two balanced lines fitting within `max_width_px`.
+    /// Splits on whitespace for Latin text and on character boundaries for CJK text.
+    fn wrap_text_two_lines_px(
+        &self,
+        text: &str,
+        font: FontKind,
+        size_px: f32,
+        tracking_em: f32,
+        max_width_px: f32,
+    ) -> (String, String) {
+        if self.ui.measure_text(text, font, size_px, tracking_em) <= max_width_px {
+            return (text.to_string(), String::new());
+        }
+        if text.contains(char::is_whitespace) {
+            let words: Vec<&str> = text.split_whitespace().collect();
+            let mut best_split = 0usize;
+            for i in 1..words.len() {
+                let l1 = words[..i].join(" ");
+                let l2 = words[i..].join(" ");
+                let w1 = self.ui.measure_text(&l1, font, size_px, tracking_em);
+                let w2 = self.ui.measure_text(&l2, font, size_px, tracking_em);
+                if w1 <= max_width_px && w2 <= max_width_px {
+                    // Pick the most balanced split that keeps both lines within max_width_px
+                    if best_split == 0 {
+                        best_split = i;
+                    } else {
+                        let prev_l1 = words[..best_split].join(" ");
+                        let prev_l2 = words[best_split..].join(" ");
+                        let prev_diff = (self.ui.measure_text(&prev_l1, font, size_px, tracking_em)
+                            - self.ui.measure_text(&prev_l2, font, size_px, tracking_em))
+                        .abs();
+                        if (w1 - w2).abs() < prev_diff {
+                            best_split = i;
+                        }
+                    }
+                }
+            }
+            if best_split > 0 {
+                return (words[..best_split].join(" "), words[best_split..].join(" "));
+            }
+            // Fallback greedy word wrap
+            let mut line1 = String::new();
+            let mut line2 = String::new();
+            for word in words {
+                let cand = if line1.is_empty() {
+                    word.to_string()
+                } else {
+                    format!("{} {}", line1, word)
+                };
+                if line2.is_empty()
+                    && self.ui.measure_text(&cand, font, size_px, tracking_em) <= max_width_px
+                {
+                    line1 = cand;
+                } else {
+                    if !line2.is_empty() {
+                        line2.push(' ');
+                    }
+                    line2.push_str(word);
+                }
+            }
+            return (line1, line2);
+        }
+
+        // Character-level balanced split for CJK strings without spaces
+        let chars: Vec<char> = text.chars().collect();
+        let mid = chars.len() / 2;
+        let l1: String = chars[..mid].iter().collect();
+        let l2: String = chars[mid..].iter().collect();
+        (l1, l2)
     }
 }
 
@@ -1257,6 +1532,8 @@ mod tests {
             effective_remaining_seconds: 2700,
             quota_remaining_seconds: 2700,
             played_seconds_today: 900,
+            bonus_minutes_today: 0,
+            on_device_bonus_used: false,
             has_pin: true,
             pin_lockout_remaining_seconds: 0,
             portal_active: false,
@@ -1356,6 +1633,146 @@ mod tests {
         app.render_launch_transition_frame(&scrolled_state, 0.35);
         app.render_launch_transition_frame(&scrolled_state, 1.0);
         assert_eq!(app.ui.rgba_bytes(), final_without_scroll.as_slice());
+    }
+
+    #[test]
+    fn test_portal_and_extra_time_footer_fit_all_languages() {
+        use crate::i18n::{strings, Language};
+        use crate::ui_renderer::UiCanvas;
+
+        let ui = UiCanvas::new(640, 480);
+        for lang in [
+            Language::En,
+            Language::Fr,
+            Language::Es,
+            Language::De,
+            Language::Ja,
+            Language::Zh,
+        ] {
+            let tr = strings(lang);
+            let home_pairs = [
+                ("A", tr.key_extra_time),
+                ("B", tr.key_close_portal),
+                ("Y", tr.key_offline_ap),
+                ("X", tr.key_exit_muos),
+            ];
+            let (home_w, home_gap) = ui.measure_keycap_row_width(&home_pairs, 18.0);
+            assert!(
+                home_w <= 616.0,
+                "lang={} Home Wi-Fi 4-button footer too wide ({:.1}px, gap={:.1}px)",
+                lang.code(),
+                home_w,
+                home_gap
+            );
+            assert!(
+                home_gap >= 10.0,
+                "lang={} Home Wi-Fi footer gap too tight ({:.1}px)",
+                lang.code(),
+                home_gap
+            );
+
+            let extra_pairs = [
+                ("UP/DN", tr.key_amount),
+                ("A", tr.key_confirm),
+                ("B", tr.key_back),
+            ];
+            let (extra_w, _) = ui.measure_keycap_row_width(&extra_pairs, 28.0);
+            assert!(
+                extra_w <= 616.0,
+                "lang={} Extra Time footer too wide ({:.1}px)",
+                lang.code(),
+                extra_w
+            );
+
+            // Optional preview frame dump for visual review across all 6 languages
+            if let Ok(dir) = std::env::var("YASUMU_DUMP_EXTRA_TIME_PREVIEW_DIR") {
+                use crate::ipc::DaemonStatus;
+                use crate::launcher::UiScreen;
+                use std::collections::HashMap;
+                use std::path::PathBuf;
+                use std::time::Instant;
+
+                let dir = PathBuf::from(dir);
+                let _ = std::fs::create_dir_all(&dir);
+                let mut app = LauncherApp {
+                    socket_path: PathBuf::from("/tmp/unused.sock"),
+                    status: DaemonStatus {
+                        lock_status: LockStatus::QuotaReached,
+                        quota_enabled: true,
+                        bedtime_enabled: true,
+                        effective_remaining_seconds: 0,
+                        quota_remaining_seconds: 0,
+                        played_seconds_today: 2700,
+                        bonus_minutes_today: 0,
+                        on_device_bonus_used: false,
+                        has_pin: true,
+                        pin_lockout_remaining_seconds: 0,
+                        portal_active: true,
+                        portal_mode: "home_wifi".to_string(),
+                        portal_url: "http://192.168.1.42".to_string(),
+                        wifi_ssid: "Yasumu".to_string(),
+                        wifi_passphrase: "xdWraPxswu".to_string(),
+                        home_wifi_ssid: Some("HomeWiFi".to_string()),
+                        language: lang.code().to_string(),
+                        exit_to_muos_requested: false,
+                        battery_percent: 88,
+                        battery_charging: false,
+                        allowed_games: vec![],
+                    },
+                    screen: UiScreen::ParentPortal,
+                    selected_index: 0,
+                    box_art_cache: HashMap::new(),
+                    ui: UiCanvas::new(640, 480),
+                    should_exit: false,
+                    exit_to_muos: false,
+                    pending_game: None,
+                    marquee_started_at: Instant::now(),
+                    input_cooldown_until: None,
+                };
+
+                // 1. Portal Home Wi-Fi (4-button footer check)
+                app.render_to_ui();
+                let _ = app
+                    .ui
+                    .save_png(&dir.join(format!("portal_home_{}.png", lang.code())));
+
+                // 2. Portal Local AP
+                app.status.portal_mode = "ap".to_string();
+                app.status.portal_url = "http://192.168.4.1".to_string();
+                app.render_to_ui();
+                let _ = app
+                    .ui
+                    .save_png(&dir.join(format!("portal_ap_{}.png", lang.code())));
+
+                // 3. Extra Time armed (+15 min default)
+                app.screen = UiScreen::ExtraTime { minutes: 15 };
+                app.render_to_ui();
+                let _ = app
+                    .ui
+                    .save_png(&dir.join(format!("extra_armed_{}.png", lang.code())));
+
+                // 4. Extra Time blown fuse
+                app.status.on_device_bonus_used = true;
+                app.render_to_ui();
+                let _ = app
+                    .ui
+                    .save_png(&dir.join(format!("extra_blown_{}.png", lang.code())));
+
+                if lang == Language::En {
+                    // 5. Extra Time at 60 min max (to inspect dimmed ▲ caret)
+                    app.status.on_device_bonus_used = false;
+                    app.screen = UiScreen::ExtraTime { minutes: 60 };
+                    app.render_to_ui();
+                    let _ = app.ui.save_png(&dir.join("extra_max_en.png"));
+
+                    // 6. Portal Connecting state with (A) Extra Time
+                    app.status.portal_mode = "connecting".to_string();
+                    app.screen = UiScreen::ParentPortal;
+                    app.render_to_ui();
+                    let _ = app.ui.save_png(&dir.join("portal_connecting_en.png"));
+                }
+            }
+        }
     }
 }
 

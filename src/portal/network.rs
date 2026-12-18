@@ -4,16 +4,23 @@ use super::{build_portal_router, SharedCtx};
 use anyhow::Result;
 use serde::Deserialize;
 use std::net::SocketAddr;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use tokio::sync::oneshot;
 
 /// Manages the lifecycle of the on-demand HTTP server, built-in wildcard DNS server (port 53),
 /// and Wi-Fi AP (`wpa_supplicant` AP mode + `udhcpd`) on the RG35XXSP.
 pub struct PortalHandle {
     pub shutdown_tx: Option<oneshot::Sender<()>>,
-    pub dns_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pub dns_stop: Option<Arc<AtomicBool>>,
+    cancelled: Arc<AtomicBool>,
+    ap_child_pid: Arc<Mutex<Option<u32>>>,
+    ap_thread: Option<std::thread::JoinHandle<()>>,
     pub bind_addr: SocketAddr,
     pub dev_mode: bool,
 }
@@ -31,7 +38,10 @@ impl PortalHandle {
         dev_mode: bool,
         force_ap: bool,
     ) -> Result<Self> {
-        let dns_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let dns_stop = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let ap_child_pid: Arc<Mutex<Option<u32>>> = Arc::new(Mutex::new(None));
+        let mut ap_thread: Option<std::thread::JoinHandle<()>> = None;
         if !dev_mode {
             let (ap_ssid, ap_pass, home_ssid, home_pass) = {
                 let mut guard = ctx.lock().unwrap();
@@ -54,20 +64,32 @@ impl PortalHandle {
             };
             let ctx_bg = ctx.clone();
             let dns_stop_bg = dns_stop.clone();
+            let cancelled_bg = cancelled.clone();
+            let ap_pid_bg = ap_child_pid.clone();
             // Launch network setup in the background so the launcher responds immediately (<10ms)
-            std::thread::spawn(move || {
+            ap_thread = Some(std::thread::spawn(move || {
+                if cancelled_bg.load(Ordering::SeqCst) {
+                    return;
+                }
                 start_ap_services(
                     &ap_ssid,
                     &ap_pass,
                     home_ssid.as_deref(),
                     home_pass.as_deref(),
+                    &cancelled_bg,
+                    &ap_pid_bg,
                 );
+                if cancelled_bg.load(Ordering::SeqCst) {
+                    return;
+                }
                 let parsed = std::fs::read_to_string("/run/yasumu-ap/portal-status.json")
                     .ok()
                     .and_then(|raw| serde_json::from_str::<PortalNetStatus>(&raw).ok());
                 let is_ap = {
                     let mut guard = ctx_bg.lock().unwrap();
-                    if let Some(st) = parsed {
+                    if cancelled_bg.load(Ordering::SeqCst) {
+                        false
+                    } else if let Some(st) = parsed {
                         let ap = st.mode == "ap";
                         guard.portal_mode = st.mode;
                         guard.portal_url = format!("http://{}", st.ip);
@@ -78,10 +100,10 @@ impl PortalHandle {
                         true
                     }
                 };
-                if is_ap {
+                if is_ap && !cancelled_bg.load(Ordering::SeqCst) {
                     spawn_wildcard_dns_server([192, 168, 4, 1], dns_stop_bg);
                 }
-            });
+            }));
         }
 
         let std_listener = std::net::TcpListener::bind(bind_addr)?;
@@ -119,17 +141,32 @@ impl PortalHandle {
         Ok(Self {
             shutdown_tx: Some(tx),
             dns_stop: Some(dns_stop),
+            cancelled,
+            ap_child_pid,
+            ap_thread,
             bind_addr: actual_addr,
             dev_mode,
         })
     }
 
     pub fn stop(&mut self) {
+        if self.cancelled.swap(true, Ordering::SeqCst) {
+            return;
+        }
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
         if let Some(flag) = self.dns_stop.take() {
-            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            flag.store(true, Ordering::SeqCst);
+        }
+        if let Some(pid) = *self.ap_child_pid.lock().unwrap() {
+            // Terminate the ap-up.sh process group immediately if still connecting
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGTERM);
+            }
+        }
+        if let Some(handle) = self.ap_thread.take() {
+            let _ = handle.join();
         }
         if !self.dev_mode {
             stop_ap_services();
@@ -207,6 +244,8 @@ fn start_ap_services(
     passphrase: &str,
     home_ssid: Option<&str>,
     home_passphrase: Option<&str>,
+    cancelled: &AtomicBool,
+    ap_child_pid: &Mutex<Option<u32>>,
 ) {
     let script = PathBuf::from("/opt/yasumu/ap-up.sh");
     if script.is_file() {
@@ -218,7 +257,30 @@ fn start_ap_services(
                 cmd.arg(home_passphrase.unwrap_or(""));
             }
         }
-        let _ = cmd.status();
+        // Put ap-up.sh in its own process group so stop() can abort it cleanly while connecting
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setpgid(0, 0);
+                Ok(())
+            });
+        }
+        if let Ok(mut child) = cmd.spawn() {
+            let pid = child.id();
+            {
+                let mut guard = ap_child_pid.lock().unwrap();
+                *guard = Some(pid);
+            }
+            if cancelled.load(Ordering::SeqCst) {
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGTERM);
+                }
+            }
+            let _ = child.wait();
+            let mut guard = ap_child_pid.lock().unwrap();
+            if *guard == Some(pid) {
+                *guard = None;
+            }
+        }
     }
 }
 

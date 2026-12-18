@@ -6,7 +6,10 @@ use crate::i18n::{strings, Language, Strings};
 use crate::ipc::{send_ipc_request, DaemonStatus, IpcRequest, IpcResponse};
 use crate::roms::DiscoveredGame;
 use crate::sdl2_sys::*;
-use crate::state::LockStatus;
+use crate::state::{
+    LockStatus, ON_DEVICE_BONUS_DEFAULT_MINUTES, ON_DEVICE_BONUS_MAX_MINUTES,
+    ON_DEVICE_BONUS_MIN_MINUTES, ON_DEVICE_BONUS_STEP_MINUTES,
+};
 use crate::ui_renderer::{resolve_screen_size, FontKind, UiCanvas};
 use anyhow::{bail, Context, Result};
 use render::GameListLayout;
@@ -41,6 +44,9 @@ pub enum UiScreen {
         error_msg: Option<String>,
     },
     ParentPortal,
+    ExtraTime {
+        minutes: u32,
+    },
 }
 
 pub struct BoxArtTexture {
@@ -105,7 +111,11 @@ impl LauncherApp {
                 self.exit_to_muos = true;
                 self.should_exit = true;
             }
-            if matches!(self.screen, UiScreen::ParentPortal) && !st.portal_active {
+            if matches!(
+                self.screen,
+                UiScreen::ParentPortal | UiScreen::ExtraTime { .. }
+            ) && !st.portal_active
+            {
                 self.box_art_cache.clear();
                 self.screen = UiScreen::MainOrLock;
             }
@@ -128,6 +138,17 @@ impl LauncherApp {
     /// Total items in the vertical list: allowlisted games + Power Off at bottom.
     pub fn total_list_items(&self) -> usize {
         self.status.allowed_games.len() + 1
+    }
+
+    /// Returns true when the on-device Extra Time screen is reachable from the Parent Portal.
+    /// Hidden on first boot (no PIN yet), when clock-sync/tamper locked, or when all controls are off.
+    pub fn can_open_extra_time(&self) -> bool {
+        self.status.has_pin
+            && (self.status.quota_enabled || self.status.bedtime_enabled)
+            && !matches!(
+                self.status.lock_status,
+                LockStatus::ClockSyncRequired | LockStatus::TamperLocked { .. }
+            )
     }
 
     pub fn request_power_off(&mut self) {
@@ -314,6 +335,13 @@ impl LauncherApp {
                 _ => {}
             },
             UiScreen::ParentPortal => match action {
+                InputAction::Confirm => {
+                    if self.can_open_extra_time() {
+                        self.screen = UiScreen::ExtraTime {
+                            minutes: ON_DEVICE_BONUS_DEFAULT_MINUTES,
+                        };
+                    }
+                }
                 InputAction::Back => {
                     if let Ok(IpcResponse::Ok { status }) =
                         send_ipc_request(&self.socket_path, &IpcRequest::StopPortal)
@@ -338,6 +366,38 @@ impl LauncherApp {
                     }
                     self.exit_to_muos = true;
                     self.should_exit = true;
+                }
+                _ => {}
+            },
+            UiScreen::ExtraTime { mut minutes } => match action {
+                InputAction::Back => {
+                    self.screen = UiScreen::ParentPortal;
+                }
+                InputAction::Up | InputAction::Right if !self.status.on_device_bonus_used => {
+                    minutes = (minutes + ON_DEVICE_BONUS_STEP_MINUTES)
+                        .min(ON_DEVICE_BONUS_MAX_MINUTES);
+                    self.screen = UiScreen::ExtraTime { minutes };
+                }
+                InputAction::Down | InputAction::Left if !self.status.on_device_bonus_used => {
+                    minutes = minutes
+                        .saturating_sub(ON_DEVICE_BONUS_STEP_MINUTES)
+                        .max(ON_DEVICE_BONUS_MIN_MINUTES);
+                    self.screen = UiScreen::ExtraTime { minutes };
+                }
+                InputAction::Confirm if !self.status.on_device_bonus_used => {
+                    match send_ipc_request(
+                        &self.socket_path,
+                        &IpcRequest::GrantOnDeviceBonus { minutes },
+                    ) {
+                        Ok(IpcResponse::Ok { status }) => {
+                            self.status = status;
+                            self.box_art_cache.clear();
+                            self.screen = UiScreen::MainOrLock;
+                        }
+                        _ => {
+                            self.refresh_status();
+                        }
+                    }
                 }
                 _ => {}
             },
@@ -441,6 +501,9 @@ impl LauncherApp {
             }
             UiScreen::ParentPortal => {
                 self.render_parent_portal();
+            }
+            UiScreen::ExtraTime { minutes } => {
+                self.render_extra_time(minutes);
             }
         }
     }
