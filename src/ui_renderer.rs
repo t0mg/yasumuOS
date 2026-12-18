@@ -206,6 +206,36 @@ impl UiCanvas {
         self.pixmap.data()
     }
 
+    /// Blits a pre-rendered RGBA backdrop (matching canvas dimensions) scaled by `gain` (`0.0..=1.0`)
+    /// toward pure black while keeping alpha opaque. Enables smooth 60 FPS fade-outs without
+    /// re-rasterizing radial gradients or unselected text.
+    pub fn blit_darkened_rgba(&mut self, src: &[u8], gain: f32) {
+        let dst = self.pixmap.data_mut();
+        if src.len() != dst.len() {
+            return;
+        }
+        let g = (gain.clamp(0.0, 1.0) * 256.0).round() as u32;
+        if g == 0 {
+            for px in dst.chunks_exact_mut(4) {
+                px[0] = 0;
+                px[1] = 0;
+                px[2] = 0;
+                px[3] = 255;
+            }
+            return;
+        }
+        if g >= 256 {
+            dst.copy_from_slice(src);
+            return;
+        }
+        for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+            d[0] = ((s[0] as u32 * g) >> 8) as u8;
+            d[1] = ((s[1] as u32 * g) >> 8) as u8;
+            d[2] = ((s[2] as u32 * g) >> 8) as u8;
+            d[3] = 255;
+        }
+    }
+
     /// Fills deep matte obsidian `#090B10` with a smooth full-screen contextual radial ambient glow.
     pub fn draw_ambient_bg(&mut self, accent: (u8, u8, u8), alpha: f32) {
         self.pixmap.fill(Color::from_rgba8(

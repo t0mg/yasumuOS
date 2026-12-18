@@ -7,6 +7,7 @@ use crate::roms::DiscoveredGame;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 fn find_retroarch_binary() -> String {
     if let Ok(env_bin) = std::env::var("QUOS_RETROARCH_BIN") {
@@ -94,6 +95,11 @@ fn find_retroarch_ttf_font() -> Option<PathBuf> {
     None
 }
 
+fn cached_retroarch_ttf_font() -> Option<&'static Path> {
+    static FONT_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+    FONT_PATH.get_or_init(find_retroarch_ttf_font).as_deref()
+}
+
 /// Returns true for classic consoles that do not use L2/R2 shoulder triggers in gameplay,
 /// allowing R2 (hold) for Fast Forward and L2 (hold) for Rewind without conflicting with games.
 fn supports_trigger_speed_hotkeys(system_badge: &str) -> bool {
@@ -110,10 +116,11 @@ fn build_dynamic_retroarch_cfg(
     screen_height: u32,
     input_profile: &DeviceInputProfile,
 ) -> String {
+    // 27px on narrower 10:9 GB/GBC viewports, 30px on full-width systems (GBA, SNES, NES, MD, PS1, etc.)
+    // so localized RetroArch OSD messages (e.g. French "Appuyez à nouveau pour quitter") fit comfortably.
     let base_font_size: f32 = match system_badge {
         "GB" | "GBC" => 27.0,
-        "GBA" => 30.0,
-        _ => 42.0,
+        _ => 30.0,
     };
     let scale = (screen_height as f32 / 480.0).clamp(0.75, 3.0);
     let osd_font_size = format!("{:.6}", base_font_size * scale);
@@ -172,14 +179,14 @@ pub(super) fn execute_retroarch_game(
 
     // Write dynamic RetroArch user_language + OSD font + resolved device controls & L2/R2 speed hotkeys
     let lang_cfg_path = "/tmp/yasumu-lang.cfg";
-    let font_path = find_retroarch_ttf_font();
-    if let Some(ref fp) = font_path {
+    let font_path = cached_retroarch_ttf_font();
+    if let Some(fp) = font_path {
         eprintln!("[yasumu-launcher] RetroArch OSD font: {}", fp.display());
     }
     let dynamic_cfg = build_dynamic_retroarch_cfg(
         &game.system_badge,
         lang,
-        font_path.as_deref(),
+        font_path,
         screen_height,
         &input_profile,
     );
@@ -261,10 +268,10 @@ mod tests {
         assert!(cfg_720.contains("video_font_size = \"45.000000\""));
 
         let cfg_768 = build_dynamic_retroarch_cfg("SNES", Language::En, None, 768, &profile);
-        assert!(
-            cfg_768.contains("video_font_size = \"67.200005\"")
-                || cfg_768.contains("video_font_size = \"67.200000\"")
-        );
+        assert!(cfg_768.contains("video_font_size = \"48.000000\""));
+
+        let cfg_480_snes = build_dynamic_retroarch_cfg("SNES", Language::Fr, None, 480, &profile);
+        assert!(cfg_480_snes.contains("video_font_size = \"30.000000\""));
 
         let cfg_1080 = build_dynamic_retroarch_cfg("GBA", Language::En, None, 1080, &profile);
         assert!(cfg_1080.contains("video_font_size = \"67.500000\""));

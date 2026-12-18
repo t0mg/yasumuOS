@@ -42,13 +42,17 @@ impl GameListLayout {
             .floor()
             .max(4.0) as usize;
 
-        // Keep the top of the countdown pill flush with the top game row and match pill & cover widths
+        // Vertically center the right-hand timer+cover showcase within the viewport
         let box_h = 72.0;
-        let box_y = list_top;
-        let art_y_with_countdown = box_y + box_h + 20.0;
-        let max_art_h_with_countdown = ((y_bar - 34.0) - art_y_with_countdown).max(120.0);
+        let combo_gap = 20.0;
+        let max_art_h_with_countdown = ((y_bar - 34.0) - (list_top + box_h + combo_gap)).max(120.0);
         let art_size_with_countdown = (204.0 + (extra_w * 0.08).min(16.0))
             .min(max_art_h_with_countdown);
+        let combo_h = box_h + combo_gap + art_size_with_countdown;
+        let box_y = ((vh - combo_h) * 0.5)
+            .max(list_top)
+            .min((y_bar - 28.0) - combo_h);
+        let art_y_with_countdown = box_y + box_h + combo_gap;
         let box_w = art_size_with_countdown;
 
         // Align the right showcase edge cleanly with the top-bar battery & bottom-bar SELECT margin
@@ -66,8 +70,9 @@ impl GameListLayout {
             + (extra_h * 0.08).min(16.0))
         .min(max_art_h_no_countdown)
         .min(box_w + 24.0);
-        let art_y_no_countdown =
-            list_top + (((y_bar - 38.0) - list_top - art_size_no_countdown) * 0.5).max(0.0);
+        let art_y_no_countdown = ((vh - art_size_no_countdown) * 0.5)
+            .max(list_top)
+            .min((y_bar - 28.0) - art_size_no_countdown);
 
         Self {
             list_x,
@@ -91,158 +96,249 @@ impl GameListLayout {
     }
 }
 
+const MARQUEE_GAP_PX: f32 = 56.0;
+const MARQUEE_SPEED_PX_S: f32 = 48.0;
+const MARQUEE_HOLD_S: f32 = 1.2;
+
+/// Snapshot captured once when launching a game so every transition frame renders in <2 ms.
+pub struct LaunchTransitionState {
+    pub backdrop_rgba: Vec<u8>,
+    pub start_marquee_offset: f32,
+    pub marquee_cycle_w: f32,
+}
+
+#[derive(Debug, Copy, Clone)]
+enum TitleRenderMode {
+    LiveMarquee,
+    Truncated,
+    FixedMarqueeOffset { offset: f32, cycle_w: f32 },
+}
+
+fn lerp_rgb(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
+    let t = t.clamp(0.0, 1.0);
+    let ch = |x: u8, y: u8| -> u8 {
+        (x as f32 + (y as f32 - x as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    (ch(a.0, b.0), ch(a.1, b.1), ch(a.2, b.2))
+}
+
 impl LauncherApp {
-    pub(super) fn render_game_list(&mut self) {
+    fn current_marquee_offset(&self, full_w: f32, max_title_w: f32) -> (f32, f32) {
+        if full_w <= max_title_w {
+            return (0.0, 0.0);
+        }
+        let cycle_w = full_w + MARQUEE_GAP_PX;
+        let scroll_s = cycle_w / MARQUEE_SPEED_PX_S;
+        let period_s = MARQUEE_HOLD_S + scroll_s;
+        let t = self.marquee_started_at.elapsed().as_secs_f32() % period_s;
+        let offset = if t < MARQUEE_HOLD_S {
+            0.0
+        } else {
+            (t - MARQUEE_HOLD_S) * MARQUEE_SPEED_PX_S
+        };
+        (offset, cycle_w)
+    }
+
+    fn game_list_start_idx(&self, visible_rows: usize) -> usize {
+        if self.selected_index >= visible_rows {
+            self.selected_index + 1 - visible_rows
+        } else {
+            0
+        }
+    }
+
+    /// Renders all chrome that fades out during a game launch: ambient background, top bar,
+    /// unselected rows, and bottom hardware keycaps.
+    fn render_game_list_backdrop(&mut self, layout: &GameListLayout) {
         let tr = self.tr();
         let vw = self.ui.logical_width();
-        let vh = self.ui.logical_height();
-        let layout = GameListLayout::compute(vw, vh);
-
-        // When the quota system is turned off, display nothing so we don't draw attention to it.
-        let has_countdown =
-            self.status.quota_enabled && self.status.effective_remaining_seconds < u64::MAX;
 
         self.ui.draw_ambient_bg(SIGNAL_ORANGE, 0.20);
         self.ui
             .draw_top_bar(None, self.status.battery_percent, self.status.battery_charging);
 
-        // Left column: flush vertical game list — larger handheld-friendly typography, no platform clutter
         let total_items = self.total_list_items();
         let visible_rows = layout.visible_rows;
-        let start_idx = if self.selected_index >= visible_rows {
-            self.selected_index + 1 - visible_rows
-        } else {
-            0
-        };
-
-        let list_x = layout.list_x;
-        let list_w = layout.list_w;
-        let row_h = layout.row_h;
-        let row_step = layout.row_step;
-        let list_top = layout.list_top;
-        let max_title_w = layout.max_title_w;
+        let start_idx = self.game_list_start_idx(visible_rows);
 
         for row in 0..visible_rows {
             let item_idx = start_idx + row;
             if item_idx >= total_items {
                 break;
             }
-            let y = list_top + (row as f32) * row_step;
-            let is_selected = item_idx == self.selected_index;
+            if item_idx == self.selected_index {
+                continue;
+            }
+            let y = layout.list_top + (row as f32) * layout.row_step;
             let baseline = y + 31.0;
 
             if item_idx < self.status.allowed_games.len() {
-                let g = &self.status.allowed_games[item_idx];
-                if is_selected {
-                    self.ui
-                        .fill_rounded_rect(list_x, y, list_w, row_h, 10.0, SIGNAL_ORANGE, 255);
-                    let font = FontKind::SansExtraBold;
-                    let size = 21.0;
-                    let full_w = self.ui.measure_text(&g.display_title, font, size, 0.01);
-                    let clip_x = list_x + 14.0;
-                    if full_w > max_title_w {
-                        // Smooth continuous horizontal marquee with initial 1.2s pause
-                        let gap = 56.0f32;
-                        let cycle_w = full_w + gap;
-                        let speed_px_s = 48.0f32;
-                        let hold_s = 1.2f32;
-                        let scroll_s = cycle_w / speed_px_s;
-                        let period_s = hold_s + scroll_s;
-                        let t = self.marquee_started_at.elapsed().as_secs_f32() % period_s;
-                        let offset = if t < hold_s {
-                            0.0
-                        } else {
-                            (t - hold_s) * speed_px_s
-                        };
-                        self.ui.draw_text_clipped(
-                            &g.display_title,
-                            clip_x - offset,
-                            baseline,
-                            font,
-                            size,
-                            0.01,
-                            CANVAS_BASE,
-                            clip_x,
-                            y,
-                            max_title_w,
-                            row_h,
-                        );
-                        if offset > 0.0 {
-                            self.ui.draw_text_clipped(
-                                &g.display_title,
-                                clip_x - offset + cycle_w,
-                                baseline,
-                                font,
-                                size,
-                                0.01,
-                                CANVAS_BASE,
-                                clip_x,
-                                y,
-                                max_title_w,
-                                row_h,
-                            );
-                        }
-                    } else {
-                        self.ui.draw_text(
-                            &g.display_title,
-                            clip_x,
-                            baseline,
-                            font,
-                            size,
-                            0.01,
-                            CANVAS_BASE,
-                        );
-                    }
-                } else {
-                    let title = self.ui.truncate_text(
-                        &g.display_title,
-                        FontKind::SansRegular,
-                        20.5,
-                        0.01,
-                        max_title_w,
-                    );
-                    self.ui.draw_text(
-                        &title,
-                        list_x + 14.0,
-                        baseline,
-                        FontKind::SansRegular,
-                        20.5,
-                        0.01,
-                        TEXT_PRIMARY,
-                    );
-                }
+                let title = self.ui.truncate_text(
+                    &self.status.allowed_games[item_idx].display_title,
+                    FontKind::SansRegular,
+                    20.5,
+                    0.01,
+                    layout.max_title_w,
+                );
+                self.ui.draw_text(
+                    &title,
+                    layout.list_x + 14.0,
+                    baseline,
+                    FontKind::SansRegular,
+                    20.5,
+                    0.01,
+                    TEXT_PRIMARY,
+                );
             } else {
-                // Bottom system entry: Power Off
-                if is_selected {
-                    self.ui
-                        .fill_rounded_rect(list_x, y, list_w, row_h, 10.0, SURFACE_KEYCAP, 255);
-                    self.ui
-                        .fill_rounded_rect(list_x, y + 9.0, 4.0, row_h - 18.0, 2.0, SIGNAL_ORANGE, 255);
-                    self.ui.draw_text(
-                        tr.power_off_row,
-                        list_x + 16.0,
-                        baseline,
-                        FontKind::SansExtraBold,
-                        19.5,
-                        0.01,
-                        TEXT_PRIMARY,
-                    );
-                } else {
-                    self.ui.draw_text(
-                        tr.power_off_row,
-                        list_x + 14.0,
-                        baseline,
-                        FontKind::SansRegular,
-                        19.0,
-                        0.01,
-                        TEXT_MUTED,
-                    );
-                }
+                self.ui.draw_text(
+                    tr.power_off_row,
+                    layout.list_x + 14.0,
+                    baseline,
+                    FontKind::SansRegular,
+                    19.0,
+                    0.01,
+                    TEXT_MUTED,
+                );
             }
         }
 
-        // Right column: prominent top-right time counter (when active) + clean cover/cartridge below (zero redundant text)
+        // Flush bottom hardware button bar
+        let action_verb = if self.selected_index < self.status.allowed_games.len() {
+            tr.key_play
+        } else {
+            tr.key_confirm
+        };
+        let y_bar = layout.y_bar;
+        self.ui
+            .draw_keycap_pair(layout.edge_margin_x, y_bar, "A", action_verb);
+        let right_w = self.ui.measure_keycap_pair("SELECT", tr.key_parent);
+        self.ui.draw_keycap_pair(
+            vw - layout.edge_margin_x - right_w,
+            y_bar,
+            "SELECT",
+            tr.key_parent,
+        );
+    }
+
+    /// Renders a selected game row at arbitrary vertical position `y`, optional opaque pill color
+    /// `pill_color`, and text color `text_color`.
+    fn render_selected_game_row(
+        &mut self,
+        layout: &GameListLayout,
+        game_idx: usize,
+        y: f32,
+        pill_color: Option<(u8, u8, u8)>,
+        text_color: (u8, u8, u8),
+        mode: TitleRenderMode,
+    ) {
+        let Some(g) = self.status.allowed_games.get(game_idx) else {
+            return;
+        };
+        let title_str = g.display_title.clone();
+        let baseline = y + 31.0;
+
+        if let Some(bg) = pill_color {
+            self.ui.fill_rounded_rect(
+                layout.list_x,
+                y,
+                layout.list_w,
+                layout.row_h,
+                10.0,
+                bg,
+                255,
+            );
+        }
+
+        let font = FontKind::SansExtraBold;
+        let size = 21.0;
+        let clip_x = layout.list_x + 14.0;
+        let full_w = self.ui.measure_text(&title_str, font, size, 0.01);
+
+        if full_w > layout.max_title_w {
+            match mode {
+                TitleRenderMode::LiveMarquee => {
+                    let (offset, cycle_w) =
+                        self.current_marquee_offset(full_w, layout.max_title_w);
+                    self.ui.draw_text_clipped(
+                        &title_str,
+                        clip_x - offset,
+                        baseline,
+                        font,
+                        size,
+                        0.01,
+                        text_color,
+                        clip_x,
+                        y,
+                        layout.max_title_w,
+                        layout.row_h,
+                    );
+                    if offset > 0.0 {
+                        self.ui.draw_text_clipped(
+                            &title_str,
+                            clip_x - offset + cycle_w,
+                            baseline,
+                            font,
+                            size,
+                            0.01,
+                            text_color,
+                            clip_x,
+                            y,
+                            layout.max_title_w,
+                            layout.row_h,
+                        );
+                    }
+                }
+                TitleRenderMode::FixedMarqueeOffset { offset, cycle_w } => {
+                    self.ui.draw_text_clipped(
+                        &title_str,
+                        clip_x - offset,
+                        baseline,
+                        font,
+                        size,
+                        0.01,
+                        text_color,
+                        clip_x,
+                        y,
+                        layout.max_title_w,
+                        layout.row_h,
+                    );
+                    if offset > 0.0 && cycle_w > 0.0 {
+                        self.ui.draw_text_clipped(
+                            &title_str,
+                            clip_x - offset + cycle_w,
+                            baseline,
+                            font,
+                            size,
+                            0.01,
+                            text_color,
+                            clip_x,
+                            y,
+                            layout.max_title_w,
+                            layout.row_h,
+                        );
+                    }
+                }
+                TitleRenderMode::Truncated => {
+                    let truncated = self
+                        .ui
+                        .truncate_text(&title_str, font, size, 0.01, layout.max_title_w);
+                    self.ui
+                        .draw_text(&truncated, clip_x, baseline, font, size, 0.01, text_color);
+                }
+            }
+        } else {
+            self.ui
+                .draw_text(&title_str, clip_x, baseline, font, size, 0.01, text_color);
+        }
+    }
+
+    /// Renders the right showcase column: active playtime timer + cover art (or cartridge/status).
+    fn render_game_list_right_showcase(&mut self, layout: &GameListLayout, has_countdown: bool) {
+        let tr = self.tr();
         let right_cx = layout.right_cx;
+
         if has_countdown {
             let rem_mins = (self.status.effective_remaining_seconds + 59) / 60;
             let timer_str = format!("{} min", rem_mins);
@@ -273,12 +369,10 @@ impl LauncherApp {
 
             let mut drew_art = false;
             if let Some(art_path) = &selected_game.box_art_path {
-                if let Some(tex) = self.load_box_art(art_path) {
-                    let tex_w = tex.width;
-                    let tex_h = tex.height;
-                    let tex_rgba = tex.rgba.clone();
+                let _ = self.load_box_art(art_path);
+                if let Some(Some(tex)) = self.box_art_cache.get(art_path) {
                     self.ui.draw_rgba_image_rounded(
-                        &tex_rgba, tex_w, tex_h, art_x, art_y, art_size, art_size, 14.0,
+                        &tex.rgba, tex.width, tex.height, art_x, art_y, art_size, art_size, 14.0,
                     );
                     drew_art = true;
                 }
@@ -290,9 +384,17 @@ impl LauncherApp {
                 let ch = art_size;
                 let cx = right_cx - cw * 0.5;
                 let cy = art_y;
-                self.ui.fill_rounded_rect(cx, cy, cw, ch, 14.0, SURFACE_MATTE, 255);
                 self.ui
-                    .fill_rounded_rect(cx + 18.0, cy + 24.0, cw - 36.0, ch * 0.52, 8.0, CANVAS_BASE, 255);
+                    .fill_rounded_rect(cx, cy, cw, ch, 14.0, SURFACE_MATTE, 255);
+                self.ui.fill_rounded_rect(
+                    cx + 18.0,
+                    cy + 24.0,
+                    cw - 36.0,
+                    ch * 0.52,
+                    8.0,
+                    CANVAS_BASE,
+                    255,
+                );
                 self.ui.draw_text_centered(
                     &selected_game.system_badge,
                     right_cx,
@@ -324,9 +426,25 @@ impl LauncherApp {
                 SIGNAL_ORANGE,
             );
             let (l1, l2) = wrap_title_two_lines(tr.no_games_sub, 20);
-            self.ui.draw_text_centered(&l1, right_cx, cy + 34.0, FontKind::SansRegular, 16.5, 0.01, TEXT_MUTED);
+            self.ui.draw_text_centered(
+                &l1,
+                right_cx,
+                cy + 34.0,
+                FontKind::SansRegular,
+                16.5,
+                0.01,
+                TEXT_MUTED,
+            );
             if !l2.is_empty() {
-                self.ui.draw_text_centered(&l2, right_cx, cy + 58.0, FontKind::SansRegular, 16.5, 0.01, TEXT_MUTED);
+                self.ui.draw_text_centered(
+                    &l2,
+                    right_cx,
+                    cy + 58.0,
+                    FontKind::SansRegular,
+                    16.5,
+                    0.01,
+                    TEXT_MUTED,
+                );
             }
         } else {
             let cy = if has_countdown {
@@ -344,23 +462,178 @@ impl LauncherApp {
                 TEXT_PRIMARY,
             );
             let (l1, l2) = wrap_title_two_lines(tr.power_off_desc, 22);
-            self.ui.draw_text_centered(&l1, right_cx, cy + 34.0, FontKind::SansRegular, 16.5, 0.01, TEXT_MUTED);
+            self.ui.draw_text_centered(
+                &l1,
+                right_cx,
+                cy + 34.0,
+                FontKind::SansRegular,
+                16.5,
+                0.01,
+                TEXT_MUTED,
+            );
             if !l2.is_empty() {
-                self.ui.draw_text_centered(&l2, right_cx, cy + 58.0, FontKind::SansRegular, 16.5, 0.01, TEXT_MUTED);
+                self.ui.draw_text_centered(
+                    &l2,
+                    right_cx,
+                    cy + 58.0,
+                    FontKind::SansRegular,
+                    16.5,
+                    0.01,
+                    TEXT_MUTED,
+                );
+            }
+        }
+    }
+
+    pub(super) fn render_game_list(&mut self) {
+        let tr = self.tr();
+        let vw = self.ui.logical_width();
+        let vh = self.ui.logical_height();
+        let layout = GameListLayout::compute(vw, vh);
+
+        // When the quota system is turned off, display nothing so we don't draw attention to it.
+        let has_countdown =
+            self.status.quota_enabled && self.status.effective_remaining_seconds < u64::MAX;
+
+        self.render_game_list_backdrop(&layout);
+
+        let total_items = self.total_list_items();
+        if self.selected_index < total_items {
+            let start_idx = self.game_list_start_idx(layout.visible_rows);
+            let selected_row = self.selected_index.saturating_sub(start_idx);
+            let y = layout.list_top + (selected_row as f32) * layout.row_step;
+
+            if self.selected_index < self.status.allowed_games.len() {
+                self.render_selected_game_row(
+                    &layout,
+                    self.selected_index,
+                    y,
+                    Some(SIGNAL_ORANGE),
+                    CANVAS_BASE,
+                    TitleRenderMode::LiveMarquee,
+                );
+            } else {
+                // Bottom system entry: Power Off
+                let baseline = y + 31.0;
+                self.ui.fill_rounded_rect(
+                    layout.list_x,
+                    y,
+                    layout.list_w,
+                    layout.row_h,
+                    10.0,
+                    SURFACE_KEYCAP,
+                    255,
+                );
+                self.ui.fill_rounded_rect(
+                    layout.list_x,
+                    y + 9.0,
+                    4.0,
+                    layout.row_h - 18.0,
+                    2.0,
+                    SIGNAL_ORANGE,
+                    255,
+                );
+                self.ui.draw_text(
+                    tr.power_off_row,
+                    layout.list_x + 16.0,
+                    baseline,
+                    FontKind::SansExtraBold,
+                    19.5,
+                    0.01,
+                    TEXT_PRIMARY,
+                );
             }
         }
 
-        // Flush bottom hardware button bar
-        let action_verb = if self.selected_index < self.status.allowed_games.len() {
-            tr.key_play
-        } else {
-            tr.key_confirm
-        };
-        let y_bar = layout.y_bar;
-        self.ui.draw_keycap_pair(layout.edge_margin_x, y_bar, "A", action_verb);
-        let right_w = self.ui.measure_keycap_pair("SELECT", tr.key_parent);
+        self.render_game_list_right_showcase(&layout, has_countdown);
+    }
+
+    /// Captures the fading backdrop and current marquee offset once so each launch-transition frame
+    /// can fade to black in <2 ms without snapping a mid-scroll title.
+    pub fn capture_launch_transition(&mut self) -> LaunchTransitionState {
+        let layout = GameListLayout::compute(self.ui.logical_width(), self.ui.logical_height());
+        let (start_marquee_offset, marquee_cycle_w) = self
+            .status
+            .allowed_games
+            .get(self.selected_index)
+            .map(|g| {
+                let full_w =
+                    self.ui
+                        .measure_text(&g.display_title, FontKind::SansExtraBold, 21.0, 0.01);
+                self.current_marquee_offset(full_w, layout.max_title_w)
+            })
+            .unwrap_or((0.0, 0.0));
+        self.render_game_list_backdrop(&layout);
+        LaunchTransitionState {
+            backdrop_rgba: self.ui.rgba_bytes().to_vec(),
+            start_marquee_offset,
+            marquee_cycle_w,
+        }
+    }
+
+    /// Renders a single frame of the minimalist launch transition (`progress` in `0.0..=1.0`):
+    /// fades everything to pure black except the cover, playtime timer, and selected title,
+    /// smoothly unwinds any active marquee scroll along the shortest wrap path, shifts the
+    /// selected pill to black and text to light color, and glides the title to vertical center.
+    pub fn render_launch_transition_frame(&mut self, state: &LaunchTransitionState, progress: f32) {
+        if self.selected_index >= self.status.allowed_games.len() {
+            return;
+        }
+        let vw = self.ui.logical_width();
+        let vh = self.ui.logical_height();
+        let layout = GameListLayout::compute(vw, vh);
+        let has_countdown =
+            self.status.quota_enabled && self.status.effective_remaining_seconds < u64::MAX;
+
+        let t = progress.clamp(0.0, 1.0);
+        let bg_ease = 1.0 - (1.0 - (t * 1.45).min(1.0)).powi(3);
+        let glide_ease = 1.0 - (1.0 - t).powi(3);
+        let pill_ease = 1.0 - (1.0 - (t * 1.35).min(1.0)).powi(2);
+        let text_ease = 1.0 - (1.0 - (t * 1.15).min(1.0)).powi(3);
+
         self.ui
-            .draw_keycap_pair(vw - layout.edge_margin_x - right_w, y_bar, "SELECT", tr.key_parent);
+            .blit_darkened_rgba(&state.backdrop_rgba, 1.0 - bg_ease);
+        self.render_game_list_right_showcase(&layout, has_countdown);
+
+        let start_idx = self.game_list_start_idx(layout.visible_rows);
+        let selected_row = self.selected_index.saturating_sub(start_idx);
+        let start_y = layout.list_top + (selected_row as f32) * layout.row_step;
+        let target_y = (vh - layout.row_h) * 0.5;
+        let y = start_y + (target_y - start_y) * glide_ease;
+
+        // Opaque pill lerping SIGNAL_ORANGE -> pure black cleanly occludes fading rows behind it
+        let pill_color = if t >= 1.0 {
+            None
+        } else {
+            Some(lerp_rgb(SIGNAL_ORANGE, (0, 0, 0), pill_ease))
+        };
+        let text_color = lerp_rgb(CANVAS_BASE, TEXT_PRIMARY, text_ease);
+
+        // Smoothly unwind mid-scroll marquee via shortest path back to 0, then settle on ellipsis
+        let title_mode = if state.start_marquee_offset > 0.0 && state.marquee_cycle_w > 0.0 && t < 0.98
+        {
+            let offset = if state.start_marquee_offset <= state.marquee_cycle_w * 0.5 {
+                state.start_marquee_offset * (1.0 - glide_ease)
+            } else {
+                state.start_marquee_offset
+                    + (state.marquee_cycle_w - state.start_marquee_offset) * glide_ease
+            };
+            TitleRenderMode::FixedMarqueeOffset {
+                offset,
+                cycle_w: state.marquee_cycle_w,
+            }
+        } else {
+            TitleRenderMode::Truncated
+        };
+
+        self.render_selected_game_row(
+            &layout,
+            self.selected_index,
+            y,
+            pill_color,
+            text_color,
+            title_mode,
+        );
     }
 
     pub(super) fn render_power_off_confirm(&mut self) {
@@ -945,12 +1218,144 @@ mod tests {
         assert_eq!(base.list_w, 348.0);
         assert_eq!(base.right_cx, 506.0);
         assert_eq!(base.visible_rows, 6);
+        assert_eq!(base.box_y, 92.0);
         assert_eq!(base.art_size_with_countdown, 204.0);
-        assert_eq!(base.art_y_with_countdown, 170.0);
+        assert_eq!(base.art_y_with_countdown, 184.0);
 
         // Square 1:1 (720x720 -> 640x640 logical) fits more rows cleanly
         let sq = GameListLayout::compute(640.0, 640.0);
         assert!(sq.visible_rows >= 8, "expected >=8 rows on 1:1, got {}", sq.visible_rows);
+    }
+
+    #[test]
+    fn test_launch_transition_fades_chrome_and_centers_selected_title() {
+        use crate::ipc::DaemonStatus;
+        use crate::launcher::UiScreen;
+        use crate::roms::DiscoveredGame;
+        use crate::ui_renderer::UiCanvas;
+        use std::collections::HashMap;
+        use std::path::PathBuf;
+        use std::time::Instant;
+
+        let make_game = |id: &str, title: &str, sys: &str| DiscoveredGame {
+            id: id.to_string(),
+            display_title: title.to_string(),
+            default_title: title.to_string(),
+            custom_title: None,
+            system_badge: sys.to_string(),
+            rom_path: format!("/roms/{}/{}.gba", sys, id),
+            core_so: "mgba_libretro.so".to_string(),
+            core_override: None,
+            box_art_path: None,
+            allowed: true,
+        };
+
+        let status = DaemonStatus {
+            lock_status: LockStatus::Unlocked,
+            quota_enabled: true,
+            bedtime_enabled: false,
+            effective_remaining_seconds: 2700,
+            quota_remaining_seconds: 2700,
+            played_seconds_today: 900,
+            has_pin: true,
+            pin_lockout_remaining_seconds: 0,
+            portal_active: false,
+            portal_mode: String::new(),
+            portal_url: String::new(),
+            wifi_ssid: String::new(),
+            wifi_passphrase: String::new(),
+            home_wifi_ssid: None,
+            language: "en".to_string(),
+            exit_to_muos_requested: false,
+            battery_percent: 82,
+            battery_charging: false,
+            allowed_games: vec![
+                make_game("minish", "The Legend of Zelda: The Minish Cap", "GBA"),
+                make_game("metroid", "Metroid Fusion", "GBA"),
+                make_game("kirby", "Kirby: Nightmare in Dream Land", "GBA"),
+                make_game("pokemon", "Pokemon Emerald", "GBA"),
+            ],
+        };
+
+        let mut app = LauncherApp {
+            socket_path: PathBuf::from("/tmp/unused.sock"),
+            status,
+            screen: UiScreen::MainOrLock,
+            selected_index: 0,
+            box_art_cache: HashMap::new(),
+            ui: UiCanvas::new(640, 480),
+            should_exit: false,
+            exit_to_muos: false,
+            pending_game: None,
+            marquee_started_at: Instant::now(),
+            input_cooldown_until: None,
+        };
+
+        let state = app.capture_launch_transition();
+        let pixel_at = |canvas: &UiCanvas, x: u32, y: u32| -> (u8, u8, u8, u8) {
+            let idx = ((y * canvas.width + x) * 4) as usize;
+            let d = canvas.rgba_bytes();
+            (d[idx], d[idx + 1], d[idx + 2], d[idx + 3])
+        };
+
+        // At t = 0.0: orange pill visible at row 0 (y=78..126), right timer already centered at y=92..164
+        app.render_launch_transition_frame(&state, 0.0);
+        let pill_t0 = pixel_at(&app.ui, 30, 84);
+        assert_eq!((pill_t0.0, pill_t0.1, pill_t0.2), SIGNAL_ORANGE);
+        let timer_t0 = pixel_at(&app.ui, 420, 102);
+        assert_eq!((timer_t0.0, timer_t0.1, timer_t0.2), SURFACE_MATTE);
+
+        // Optional preview frame dump for visual review
+        if let Ok(dir) = std::env::var("YASUMU_DUMP_LAUNCH_PREVIEW_DIR") {
+            let dir = PathBuf::from(dir);
+            let _ = std::fs::create_dir_all(&dir);
+            for (label, t) in [("t000", 0.0f32), ("t035", 0.35), ("t070", 0.70), ("t100", 1.0)] {
+                app.render_launch_transition_frame(&state, t);
+                let _ = app.ui.save_png(&dir.join(format!("launch_{}.png", label)));
+            }
+        }
+
+        // At t = 1.0: backdrop/top-bar/row-0/bottom-bar are pure black, right timer+cover stays
+        // stationary at y=92..388, and title is centered at y=216..264
+        app.render_launch_transition_frame(&state, 1.0);
+        assert_eq!(pixel_at(&app.ui, 10, 10), (0, 0, 0, 255)); // faded top-left background
+        assert_eq!(pixel_at(&app.ui, 30, 84), (0, 0, 0, 255)); // row 0 pill faded away
+        assert_eq!(pixel_at(&app.ui, 40, 446), (0, 0, 0, 255)); // faded bottom keycap bar
+        assert_eq!(pixel_at(&app.ui, 420, 84), (0, 0, 0, 255)); // above centered timer (y=92) is pure black
+
+        // Vertically centered timer pill (y=92..164) & cover/cartridge (y=184..388) stay full brightness
+        let timer_bg = pixel_at(&app.ui, 420, 102);
+        assert_eq!((timer_bg.0, timer_bg.1, timer_bg.2), SURFACE_MATTE);
+        let cover_bg = pixel_at(&app.ui, 430, 194);
+        assert_eq!((cover_bg.0, cover_bg.1, cover_bg.2), SURFACE_MATTE);
+
+        // Centered selected title (y = 216..264, x = 38..340) contains bright TEXT_PRIMARY pixels
+        let mut bright_title_pixels = 0usize;
+        for y in 225..258 {
+            for x in 38..340 {
+                let (r, g, b, _) = pixel_at(&app.ui, x, y);
+                if r > 200 && g > 200 && b > 200 {
+                    bright_title_pixels += 1;
+                }
+            }
+        }
+        assert!(
+            bright_title_pixels > 150,
+            "expected centered light-colored title pixels at t=1.0, got {}",
+            bright_title_pixels
+        );
+
+        // Verify mid-scroll marquee capture records a non-zero offset and settles cleanly to identical t=1.0 frame
+        let final_without_scroll = app.ui.rgba_bytes().to_vec();
+        app.marquee_started_at = Instant::now() - std::time::Duration::from_secs(3);
+        let scrolled_state = app.capture_launch_transition();
+        assert!(
+            scrolled_state.start_marquee_offset > 0.0 && scrolled_state.marquee_cycle_w > 0.0,
+            "expected non-zero marquee offset after 3s elapsed"
+        );
+        app.render_launch_transition_frame(&scrolled_state, 0.35);
+        app.render_launch_transition_frame(&scrolled_state, 1.0);
+        assert_eq!(app.ui.rgba_bytes(), final_without_scroll.as_slice());
     }
 }
 

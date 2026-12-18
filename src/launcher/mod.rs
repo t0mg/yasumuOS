@@ -394,6 +394,29 @@ impl LauncherApp {
         canvas.present_rgba(self.ui.rgba_bytes());
     }
 
+    /// Plays a smooth ~300 ms minimalist fade-out & title-centering transition right before
+    /// releasing SDL2 to RetroArch so the screen immediately confirms launch instead of looking frozen.
+    fn play_launch_transition(&mut self, canvas: &SdlCanvas) {
+        let state = self.capture_launch_transition();
+        let duration = Duration::from_millis(300);
+        let started = Instant::now();
+        loop {
+            let mut ev = SDL_Event { bytes: [0u8; 64] };
+            while unsafe { SDL_PollEvent(&mut ev) } != 0 {}
+
+            let progress = (started.elapsed().as_secs_f32() / duration.as_secs_f32()).min(1.0);
+            self.render_launch_transition_frame(&state, progress);
+            canvas.present_rgba(self.ui.rgba_bytes());
+
+            if progress >= 1.0 {
+                break;
+            }
+            unsafe {
+                SDL_Delay(16);
+            }
+        }
+    }
+
     pub fn render_to_ui(&mut self) {
         match self.screen.clone() {
             UiScreen::MainOrLock => {
@@ -627,6 +650,12 @@ pub fn run_launcher_with_size(
                     }
                     app.handle_action(action);
                     dirty = true;
+                    if app.pending_game.is_some() || app.should_exit {
+                        break;
+                    }
+                }
+                if app.pending_game.is_some() || app.should_exit {
+                    break;
                 }
 
                 frame_counter = frame_counter.wrapping_add(1);
@@ -645,6 +674,10 @@ pub fn run_launcher_with_size(
                 unsafe {
                     SDL_Delay(33);
                 }
+            }
+
+            if !app.should_exit && app.pending_game.is_some() {
+                app.play_launch_transition(&canvas);
             }
         }
 
