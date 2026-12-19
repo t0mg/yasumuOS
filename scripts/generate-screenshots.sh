@@ -169,6 +169,9 @@ capture_language_set() {
     # Run launcher flow FIRST while daemon mock clock is 15:00 (before Firefox's syncClock uses real wall time)
     cat > "${TMP_DIR}/flow_${lang}.script" <<EOF
 SCREENSHOT ${lang_dir}/05_parent_portal_ap_qr.png
+PRESS CONFIRM
+SCREENSHOT ${lang_dir}/11_extra_time_armed.png
+PRESS BACK
 PRESS BACK
 SCREENSHOT ${lang_dir}/01_game_list_boxart.png
 PRESS DOWN

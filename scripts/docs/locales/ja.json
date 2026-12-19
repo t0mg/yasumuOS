@@ -6,7 +6,7 @@
   "tagline": "レトロエミュレーション携帯ゲーム機向けの、Switch風みまもり機能を備えたミニマルなランチャー。",
   "cta_download": ".muxapp をダウンロード",
   "cta_install": "インストール手順",
-  "hero_compat": "muOS 搭載の Wi-Fi 対応携帯機に対応：Anbernic RG35XXSP、RG35XX Plus / H / Pro、RG40XX H / V、RG34XX / SP、RG CubeXX、TrimUI Smart Pro、TrimUI Brick。",
+  "hero_compat": "対応機種：Anbernic RG35XXSP、RG35XX Plus / H / Pro、RG40XX H / V、RG34XX / SP、RG CubeXX、TrimUI Smart Pro、TrimUI Brick。",
   "hero_alt": "パッケージ画像と残りプレイ時間を表示するyasumuOSゲームランチャー",
   "sec_highlights": "主な特徴",
   "feat_quotas_title": "プレイ時間制限",
