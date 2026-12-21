@@ -2,7 +2,7 @@ use super::input_profile::{
     detect_live_joystick, resolve_device_input_profile, DeviceInputProfile,
 };
 use crate::i18n::Language;
-use crate::ipc::{send_ipc_request, IpcRequest};
+use crate::ipc::{send_ipc_request, DaemonStatus, IpcRequest, IpcResponse};
 use crate::roms::DiscoveredGame;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -153,7 +153,7 @@ pub(super) fn execute_retroarch_game(
     game: &DiscoveredGame,
     lang: Language,
     screen_height: u32,
-) {
+) -> Option<DaemonStatus> {
     let retroarch_bin = find_retroarch_binary();
     let core_path = find_libretro_core(&game.core_so);
     let override_cfg = std::env::var("YASUMU_RETROARCH_CFG")
@@ -217,13 +217,17 @@ pub(super) fn execute_retroarch_game(
                 Ok(status) => eprintln!("[yasumu-launcher] RetroArch exited with {}", status),
                 Err(e) => eprintln!("[yasumu-launcher] RetroArch wait error: {}", e),
             }
-            let _ = send_ipc_request(socket_path, &IpcRequest::NotifyGamePid { pid: None });
+            match send_ipc_request(socket_path, &IpcRequest::NotifyGamePid { pid: None }) {
+                Ok(IpcResponse::Ok { status }) | Ok(IpcResponse::Status { status }) => Some(status),
+                _ => None,
+            }
         }
         Err(e) => {
             eprintln!(
                 "[yasumu-launcher] failed to spawn RetroArch ({}): {}",
                 retroarch_bin, e
             );
+            None
         }
     }
 }

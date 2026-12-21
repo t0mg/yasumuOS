@@ -325,6 +325,7 @@ mod tests {
         assert_eq!(map.get("quit_press_twice"), Some(&"true"));
         assert_eq!(map.get("input_menu_toggle_gamepad_combo"), Some(&"0"));
         assert_eq!(map.get("input_quit_gamepad_combo"), Some(&"0"));
+        assert_eq!(map.get("savestate_thumbnail_enable"), Some(&"false"));
 
         for action in [
             "input_menu_toggle",

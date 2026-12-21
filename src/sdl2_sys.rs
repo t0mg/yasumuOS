@@ -77,6 +77,12 @@ pub struct SDL_Rect {
 
 #[repr(C)]
 #[derive(Copy, Clone)]
+pub struct SDL_JoystickGUID {
+    pub data: [u8; 16],
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
 pub struct SDL_Event {
     pub bytes: [u8; 64],
 }
@@ -174,6 +180,7 @@ extern "C" {
     pub fn SDL_Delay(ms: u32);
     pub fn SDL_NumJoysticks() -> c_int;
     pub fn SDL_JoystickNameForIndex(device_index: c_int) -> *const c_char;
+    pub fn SDL_JoystickGetDeviceGUID(device_index: c_int) -> SDL_JoystickGUID;
     pub fn SDL_IsGameController(joystick_index: c_int) -> c_int;
     pub fn SDL_GameControllerOpen(joystick_index: c_int) -> *mut c_void;
     pub fn SDL_GameControllerAddMapping(mapping_string: *const c_char) -> c_int;
@@ -201,6 +208,32 @@ pub struct SdlCanvas {
     pub has_game_controller: bool,
 }
 
+fn format_sdl_guid(guid: SDL_JoystickGUID) -> String {
+    let mut out = String::with_capacity(32);
+    for b in guid.data {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{:02x}", b);
+    }
+    out
+}
+
+fn mapping_line_matches(line: &str, guids: &[String], names: &[String]) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return false;
+    }
+    let mut parts = trimmed.splitn(3, ',');
+    let line_guid = parts.next().unwrap_or("").trim();
+    let line_name = parts.next().unwrap_or("").trim();
+    if !line_guid.is_empty() && guids.iter().any(|g| g.eq_ignore_ascii_case(line_guid)) {
+        return true;
+    }
+    if !line_name.is_empty() && names.iter().any(|n| n.eq_ignore_ascii_case(line_name)) {
+        return true;
+    }
+    false
+}
+
 fn add_sdl_mappings_from_str(contents: &str) {
     for line in contents.lines() {
         let trimmed = line.trim();
@@ -215,8 +248,25 @@ fn add_sdl_mappings_from_str(contents: &str) {
     }
 }
 
+fn add_filtered_sdl_mappings_from_str(contents: &str, guids: &[String], names: &[String]) {
+    if guids.is_empty() && names.is_empty() {
+        return;
+    }
+    for line in contents.lines() {
+        if !mapping_line_matches(line, guids, names) {
+            continue;
+        }
+        if let Ok(cm) = CString::new(line.trim()) {
+            unsafe {
+                let _ = SDL_GameControllerAddMapping(cm.as_ptr());
+            }
+        }
+    }
+}
+
 fn active_muos_button_layout() -> &'static str {
-    let swapped = std::fs::read_to_string("/opt/muos/config/settings/advanced/swap")
+    let swapped = std::fs::read_to_string("/opt/muos/config/settings/remap/layout")
+        .or_else(|_| std::fs::read_to_string("/opt/muos/config/settings/advanced/swap"))
         .ok()
         .map(|s| s.trim() == "1")
         .unwrap_or(false);
@@ -227,7 +277,52 @@ fn active_muos_button_layout() -> &'static str {
     }
 }
 
+fn collect_active_controller_filters() -> (Vec<String>, Vec<String>) {
+    let mut guids = Vec::new();
+    let mut names = Vec::new();
+    unsafe {
+        let num_joy = SDL_NumJoysticks();
+        for i in 0..num_joy {
+            let guid = format_sdl_guid(SDL_JoystickGetDeviceGUID(i));
+            if guid.chars().any(|c| c != '0') && !guids.contains(&guid) {
+                guids.push(guid);
+            }
+            let name_ptr = SDL_JoystickNameForIndex(i);
+            if !name_ptr.is_null() {
+                let name = CStr::from_ptr(name_ptr).to_string_lossy().trim().to_string();
+                if !name.is_empty() && !names.iter().any(|n: &String| n.eq_ignore_ascii_case(&name))
+                {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    if let Ok(muos_name) = std::fs::read_to_string("/opt/muos/device/config/sdl/name") {
+        let trimmed = muos_name.trim().to_string();
+        if !trimmed.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(&trimmed)) {
+            names.push(trimmed);
+        }
+    }
+    (guids, names)
+}
+
 fn load_controller_mappings() {
+    let (active_guids, active_names) = collect_active_controller_filters();
+    let mut seen_db_paths = std::collections::HashSet::new();
+    let mut load_filtered_db = |raw_path: &str| {
+        let path = std::path::Path::new(raw_path);
+        if !path.is_file() {
+            return;
+        }
+        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if !seen_db_paths.insert(canonical) {
+            return;
+        }
+        if let Ok(contents) = std::fs::read_to_string(path) {
+            add_filtered_sdl_mappings_from_str(&contents, &active_guids, &active_names);
+        }
+    };
+
     // Load lowest-to-highest priority so more specific device mappings win in SDL2.
     // 1. Built-in RG35XXSP / MustardOS `muOS-Keys` fallback
     let builtin_mappings = [
@@ -237,14 +332,13 @@ fn load_controller_mappings() {
         add_sdl_mappings_from_str(m);
     }
 
-    // 2. System-wide SDL gamecontrollerdb
+    // 2. System-wide SDL gamecontrollerdb (filtered to active pad GUID/name to avoid O(N^2)
+    //    linear-list insertion across thousands of unrelated controllers on every game exit)
     for p in [
         "/usr/share/gamecontrollerdb.txt",
         "/usr/lib/gamecontrollerdb.txt",
     ] {
-        if let Ok(contents) = std::fs::read_to_string(p) {
-            add_sdl_mappings_from_str(&contents);
-        }
+        load_filtered_db(p);
     }
 
     // 3. MustardOS device-specific board sdl_map & gamecontrollerdb matching active retro/modern layout
@@ -258,16 +352,12 @@ fn load_controller_mappings() {
         "/opt/muos/device/control/gamecontrollerdb",
     ] {
         let path = format!("{}/{}", dir, layout_file);
-        if let Ok(contents) = std::fs::read_to_string(&path) {
-            add_sdl_mappings_from_str(&contents);
-        }
+        load_filtered_db(&path);
     }
 
     // 4. Explicit environment overrides (SDL_GAMECONTROLLERCONFIG_FILE / SDL_GAMECONTROLLERCONFIG)
     if let Ok(env_file) = std::env::var("SDL_GAMECONTROLLERCONFIG_FILE") {
-        if let Ok(contents) = std::fs::read_to_string(env_file.trim()) {
-            add_sdl_mappings_from_str(&contents);
-        }
+        load_filtered_db(env_file.trim());
     }
     if let Ok(env_cfg) = std::env::var("SDL_GAMECONTROLLERCONFIG") {
         add_sdl_mappings_from_str(&env_cfg);
@@ -704,3 +794,46 @@ const FONT_8X8: [[u8; 8]; 95] = [
     [0x70, 0x18, 0x18, 0x0E, 0x18, 0x18, 0x70, 0x00], // '}'
     [0x76, 0xDC, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], // '~'
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_format_sdl_guid_and_mapping_filter() {
+        let guid = SDL_JoystickGUID {
+            data: [
+                0x06, 0x00, 0x00, 0x00, 0x6d, 0x75, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x6f, 0x73,
+                0x00, 0x00,
+            ],
+        };
+        let guid_str = format_sdl_guid(guid);
+        assert_eq!(guid_str, "060000006d750000030000006f730000");
+
+        let db = "\
+# comment line
+030000005e0400008e02000014010000,Xbox 360 Controller,a:b0,b:b1,platform:Linux,
+060000006d750000030000006f730000,muOS-Keys,a:b6,b:b5,platform:Linux,
+030000004c050000cc09000011810000,PS4 Controller,a:b0,b:b1,platform:Linux,
+";
+        let matched_by_name: Vec<&str> = db
+            .lines()
+            .filter(|l| mapping_line_matches(l, &[], &["muOS-Keys".to_string()]))
+            .collect();
+        assert_eq!(matched_by_name.len(), 1);
+        assert!(matched_by_name[0].contains("muOS-Keys"));
+
+        let matched_by_guid: Vec<&str> = db
+            .lines()
+            .filter(|l| mapping_line_matches(l, &[guid_str.clone()], &[]))
+            .collect();
+        assert_eq!(matched_by_guid.len(), 1);
+        assert!(matched_by_guid[0].starts_with(&guid_str));
+
+        assert!(!mapping_line_matches(
+            "030000005e0400008e02000014010000,Xbox 360 Controller,a:b0,platform:Linux,",
+            &[guid_str],
+            &["muOS-Keys".to_string()],
+        ));
+    }
+}

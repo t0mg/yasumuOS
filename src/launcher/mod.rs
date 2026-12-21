@@ -104,30 +104,34 @@ impl LauncherApp {
         }
     }
 
+    pub fn apply_status(&mut self, st: DaemonStatus) {
+        let was_unlocked = self.status.lock_status == LockStatus::Unlocked;
+        if st.exit_to_muos_requested {
+            self.exit_to_muos = true;
+            self.should_exit = true;
+        }
+        if matches!(
+            self.screen,
+            UiScreen::ParentPortal | UiScreen::ExtraTime { .. }
+        ) && !st.portal_active
+        {
+            self.box_art_cache.clear();
+            self.screen = UiScreen::MainOrLock;
+        }
+        if was_unlocked && st.lock_status != LockStatus::Unlocked {
+            // Ignore trailing gameplay button presses for 2s when a lock screen appears
+            self.input_cooldown_until = Some(Instant::now() + Duration::from_secs(2));
+        }
+        self.status = st;
+        let total_entries = self.total_list_items();
+        if self.selected_index >= total_entries && total_entries > 0 {
+            self.selected_index = total_entries - 1;
+        }
+    }
+
     pub fn refresh_status(&mut self) {
         if let Ok(st) = Self::fetch_status(&self.socket_path) {
-            let was_unlocked = self.status.lock_status == LockStatus::Unlocked;
-            if st.exit_to_muos_requested {
-                self.exit_to_muos = true;
-                self.should_exit = true;
-            }
-            if matches!(
-                self.screen,
-                UiScreen::ParentPortal | UiScreen::ExtraTime { .. }
-            ) && !st.portal_active
-            {
-                self.box_art_cache.clear();
-                self.screen = UiScreen::MainOrLock;
-            }
-            if was_unlocked && st.lock_status != LockStatus::Unlocked {
-                // Ignore trailing gameplay button presses for 2s when a lock screen appears
-                self.input_cooldown_until = Some(Instant::now() + Duration::from_secs(2));
-            }
-            self.status = st;
-            let total_entries = self.total_list_items();
-            if self.selected_index >= total_entries && total_entries > 0 {
-                self.selected_index = total_entries - 1;
-            }
+            self.apply_status(st);
         }
     }
 
@@ -746,8 +750,11 @@ pub fn run_launcher_with_size(
 
         if let Some(game) = app.pending_game.take() {
             let lang = Language::from_code(&app.status.language);
-            execute_retroarch_game(&socket_path, &game, lang, screen_h);
-            app.refresh_status();
+            if let Some(st) = execute_retroarch_game(&socket_path, &game, lang, screen_h) {
+                app.apply_status(st);
+            } else {
+                app.refresh_status();
+            }
             if app.status.lock_status != LockStatus::Unlocked {
                 app.input_cooldown_until = Some(Instant::now() + Duration::from_secs(2));
             }
