@@ -75,9 +75,19 @@ impl LauncherApp {
     }
 
     pub fn new_with_size(socket_path: PathBuf, width: u32, height: u32) -> Result<Self> {
-        let status = Self::fetch_status(&socket_path)?;
+        let mut status = Self::fetch_status(&socket_path)?;
         let screen = if status.portal_active {
             UiScreen::ParentPortal
+        } else if !status.has_pin && status.allowed_games.is_empty() {
+            // First-boot onboarding: open the Web Portal automatically so the parent can sync
+            // the clock/timezone, set a 4-digit PIN, and approve their first games.
+            match send_ipc_request(&socket_path, &IpcRequest::StartPortalFirstBoot) {
+                Ok(IpcResponse::Ok { status: next }) => {
+                    status = next;
+                    UiScreen::ParentPortal
+                }
+                _ => UiScreen::MainOrLock,
+            }
         } else {
             UiScreen::MainOrLock
         };

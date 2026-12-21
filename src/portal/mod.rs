@@ -337,16 +337,11 @@ async fn handle_sync_time(
     let dev_mode = {
         let mut guard = ctx.lock().unwrap();
         guard.touch_activity();
-        guard.store.rearm_on_device_bonus();
-        guard.time.set_wall_clock_secs(new_epoch_secs);
-        guard
-            .store
-            .sync_time_and_clear_locks(new_epoch_secs, req.timezone.as_deref())
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         guard.dev_mode
     };
 
-    // On real RG35XXSP hardware (non-dev mode), also sync Linux kernel clock + RTC via hwclock -w
+    // On real handheld hardware (non-dev mode), sync the Linux kernel clock + RTC first so
+    // `SystemTime::now()` matches `new_epoch_secs` and advances accurately across sleep/suspend.
     if !dev_mode && unsafe { libc::geteuid() == 0 } {
         let _ = Command::new("date")
             .args(["-u", "-s", &format!("@{}", new_epoch_secs)])
@@ -355,6 +350,13 @@ async fn handle_sync_time(
     }
 
     let mut guard = ctx.lock().unwrap();
+    guard.touch_activity();
+    guard.store.rearm_on_device_bonus();
+    guard.time.set_wall_clock_secs(new_epoch_secs);
+    guard
+        .store
+        .sync_time_and_clear_locks(new_epoch_secs, req.timezone.as_deref())
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(guard.build_portal_state()))
 }
 

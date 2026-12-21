@@ -565,6 +565,13 @@ impl StateStore {
                 .unwrap_or(false)
     }
 
+    /// Returns `true` on a fresh install before the parent has set a PIN or configured any games.
+    /// Bedtime enforcement is deferred until initial setup completes so evening installs never
+    /// greet the parent with a locked screen (no games are allowed to launch yet anyway).
+    pub fn is_unconfigured_first_boot(&self) -> bool {
+        !self.config.has_pin() && self.config.games.is_empty()
+    }
+
     /// Returns `(is_bedtime_active, seconds_until_bedtime_if_awake)`.
     pub fn compute_bedtime_state(&self, local: &LocalTimeInfo) -> (bool, Option<u64>) {
         if !self.config.bedtime.enabled {
@@ -649,7 +656,11 @@ impl StateStore {
         let quota_remaining_seconds =
             quota_total_seconds.saturating_sub(self.usage.played_seconds_today);
 
-        let (bedtime_active, seconds_until_bedtime) = self.compute_bedtime_state(local);
+        let (bedtime_active, seconds_until_bedtime) = if self.is_unconfigured_first_boot() {
+            (false, None)
+        } else {
+            self.compute_bedtime_state(local)
+        };
 
         if bedtime_active {
             return PlayEvaluation {
@@ -862,6 +873,15 @@ mod tests {
         let mut store = StateStore::load_or_init(dir.path(), &[], t_bed).unwrap();
         let local_bed = local_time_from_epoch(t_bed, "UTC");
 
+        // On an unconfigured fresh install (no PIN and no games configured yet),
+        // evening first boot must stay unlocked so the parent is never greeted by a lock screen.
+        assert!(store.is_unconfigured_first_boot());
+        let eval_first_boot = store.evaluate(&local_bed, true);
+        assert_eq!(eval_first_boot.lock_status, LockStatus::Unlocked);
+
+        // Once initial setup sets a PIN, bedtime locks immediately as expected.
+        store.config.set_pin("1234").unwrap();
+        assert!(!store.is_unconfigured_first_boot());
         let eval = store.evaluate(&local_bed, true);
         assert_eq!(
             eval.lock_status,
@@ -945,6 +965,7 @@ mod tests {
         // 2026-11-18 14:00:00 UTC (Wednesday)
         let t0 = 1795010400i64;
         let mut store = StateStore::load_or_init(dir.path(), &[], t0).unwrap();
+        store.config.set_pin("1234").unwrap();
         store.config.quota_enabled = false;
         store.config.weekly_quotas.wed = 10; // 10 minutes
         store.config.bedtime = BedtimeConfig {

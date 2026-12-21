@@ -710,3 +710,73 @@ fn test_e2e_on_device_extra_time_fuse_and_portal_bonus_cancel() {
     stop_flag.store(true, Ordering::Relaxed);
     daemon_thread.join().unwrap();
 }
+
+#[test]
+fn test_e2e_evening_first_boot_opens_portal_without_bedtime_lock() {
+    let _sdl_guard = SDL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // 2026-11-18 21:00:00 UTC (evening — inside default 20:00..07:00 bedtime window)
+    std::env::set_var("MOCK_TIME", "1795035600");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let roms_dir = tmp.path().join("ROMS");
+    fs::create_dir_all(roms_dir.join("SNES")).unwrap();
+    fs::write(roms_dir.join("SNES/Super Mario World.sfc"), b"rom").unwrap();
+
+    let socket_path = data_dir.join("yasumu.sock");
+    let portal_addr = free_local_port();
+    let udp_addr = free_local_port();
+
+    let cfg = DaemonConfig {
+        data_dir: data_dir.clone(),
+        socket_path: socket_path.clone(),
+        rom_roots: vec![roms_dir],
+        catalogue_roots: vec![],
+        retroarch_udp: udp_addr,
+        portal_bind: portal_addr,
+        dev_mode: true,
+        scan_proc_for_retroarch: false,
+        start_portal_on_boot: false,
+    };
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let stop_clone = stop_flag.clone();
+    let daemon_thread = thread::spawn(move || {
+        run_daemon(cfg, Some(stop_clone)).unwrap();
+    });
+
+    for _ in 0..50 {
+        if socket_path.exists() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert!(socket_path.exists());
+
+    // 1. On fresh unconfigured evening boot, daemon must NOT report BedtimeActive
+    if let IpcResponse::Status { status } =
+        send_ipc_request(&socket_path, &IpcRequest::GetStatus).unwrap()
+    {
+        assert!(!status.has_pin);
+        assert_eq!(status.lock_status, LockStatus::Unlocked);
+        assert!(!status.portal_active);
+    } else {
+        panic!("expected Status");
+    }
+
+    // 2. Launcher automatically enters ParentPortal on first boot
+    let mut app = yasumu::launcher::LauncherApp::new_with_size(socket_path.clone(), 1024, 768)
+        .expect("init launcher on first boot");
+    assert_eq!(app.screen, yasumu::launcher::UiScreen::ParentPortal);
+    assert!(app.status.portal_active);
+    assert_eq!(app.status.lock_status, LockStatus::Unlocked);
+
+    // 3. Closing portal before finishing setup lands on unlocked main screen (never BEDTIME)
+    app.handle_action(yasumu::launcher::InputAction::Back);
+    assert_eq!(app.screen, yasumu::launcher::UiScreen::MainOrLock);
+    assert!(!app.status.portal_active);
+    assert_eq!(app.status.lock_status, LockStatus::Unlocked);
+
+    stop_flag.store(true, Ordering::Relaxed);
+    daemon_thread.join().unwrap();
+}

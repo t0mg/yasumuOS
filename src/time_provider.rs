@@ -14,6 +14,7 @@ struct TimeState {
     real_monotonic_start_ns: u128,
     real_wall_start_sec: i64,
     mock_wall_base_sec: Option<i64>,
+    mock_wall_mono_anchor_ns: u128,
     mock_monotonic_speed: f64,
     manual_monotonic_offset_sec: u64,
     manual_wall_offset_sec: i64,
@@ -56,11 +57,13 @@ impl TimeProvider {
             .unwrap_or(1.0)
             .max(0.0);
 
+        let mono_start = raw_clock_monotonic_ns();
         Self {
             inner: Arc::new(Mutex::new(TimeState {
-                real_monotonic_start_ns: raw_clock_monotonic_ns(),
+                real_monotonic_start_ns: mono_start,
                 real_wall_start_sec: raw_wall_clock_sec(),
                 mock_wall_base_sec,
+                mock_wall_mono_anchor_ns: mono_start,
                 mock_monotonic_speed,
                 manual_monotonic_offset_sec: 0,
                 manual_wall_offset_sec: 0,
@@ -69,11 +72,13 @@ impl TimeProvider {
     }
 
     pub fn new_mock(initial_wall_sec: i64, monotonic_speed: f64) -> Self {
+        let mono_start = raw_clock_monotonic_ns();
         Self {
             inner: Arc::new(Mutex::new(TimeState {
-                real_monotonic_start_ns: raw_clock_monotonic_ns(),
+                real_monotonic_start_ns: mono_start,
                 real_wall_start_sec: raw_wall_clock_sec(),
                 mock_wall_base_sec: Some(initial_wall_sec),
+                mock_wall_mono_anchor_ns: mono_start,
                 mock_monotonic_speed: monotonic_speed.max(0.0),
                 manual_monotonic_offset_sec: 0,
                 manual_wall_offset_sec: 0,
@@ -95,7 +100,7 @@ impl TimeProvider {
         let st = self.inner.lock().unwrap();
         if let Some(base) = st.mock_wall_base_sec {
             let now_ns = raw_clock_monotonic_ns();
-            let delta_ns = now_ns.saturating_sub(st.real_monotonic_start_ns);
+            let delta_ns = now_ns.saturating_sub(st.mock_wall_mono_anchor_ns);
             let scaled_secs =
                 ((delta_ns as f64) / 1_000_000_000.0 * st.mock_monotonic_speed) as i64;
             base + scaled_secs + st.manual_wall_offset_sec
@@ -113,12 +118,22 @@ impl TimeProvider {
     }
 
     /// Sets the wall-clock time explicitly (used by `POST /api/sync-time` or tests).
+    ///
+    /// In real-clock mode (`mock_wall_base_sec.is_none()`), keeps wall-clock reads anchored to
+    /// `SystemTime::now()` (`CLOCK_REALTIME`) via an offset rather than switching onto
+    /// `CLOCK_MONOTONIC`, so wall-clock time keeps advancing accurately across Linux sleep/suspend
+    /// while `monotonic_secs()` stays strictly monotonic and never resets.
     pub fn set_wall_clock_secs(&self, new_epoch_sec: i64) {
         let mut st = self.inner.lock().unwrap();
-        st.real_monotonic_start_ns = raw_clock_monotonic_ns();
-        st.real_wall_start_sec = raw_wall_clock_sec();
-        st.mock_wall_base_sec = Some(new_epoch_sec);
-        st.manual_wall_offset_sec = 0;
+        if st.mock_wall_base_sec.is_some() {
+            st.mock_wall_base_sec = Some(new_epoch_sec);
+            st.mock_wall_mono_anchor_ns = raw_clock_monotonic_ns();
+            st.manual_wall_offset_sec = 0;
+        } else {
+            let now_real = raw_wall_clock_sec();
+            st.real_wall_start_sec = now_real;
+            st.manual_wall_offset_sec = new_epoch_sec.saturating_sub(now_real);
+        }
     }
 
     /// Converts current wall-clock time to local date/time components in the given IANA timezone.
@@ -180,4 +195,52 @@ pub fn parse_hhmm_to_minutes(hhmm: &str) -> Option<u32> {
         return None;
     }
     Some(h * 60 + m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_set_wall_clock_real_mode_stays_on_realtime_and_preserves_monotonic() {
+        let mono_start = raw_clock_monotonic_ns();
+        let tp = TimeProvider {
+            inner: Arc::new(Mutex::new(TimeState {
+                real_monotonic_start_ns: mono_start,
+                real_wall_start_sec: raw_wall_clock_sec(),
+                mock_wall_base_sec: None,
+                mock_wall_mono_anchor_ns: mono_start,
+                mock_monotonic_speed: 1.0,
+                manual_monotonic_offset_sec: 120,
+                manual_wall_offset_sec: 0,
+            })),
+        };
+
+        let mono_before = tp.monotonic_secs();
+        assert!(mono_before >= 120);
+
+        let target = raw_wall_clock_sec() + 3600;
+        tp.set_wall_clock_secs(target);
+
+        // Must stay on CLOCK_REALTIME (mock_wall_base_sec stays None) so suspend does not freeze wall clock
+        assert!(tp.inner.lock().unwrap().mock_wall_base_sec.is_none());
+        let actual = tp.wall_clock_secs();
+        assert!((actual - target).abs() <= 1, "actual={} target={}", actual, target);
+
+        // Monotonic counter must never jump backwards
+        assert!(tp.monotonic_secs() >= mono_before);
+    }
+
+    #[test]
+    fn test_set_wall_clock_mock_mode_updates_wall_without_resetting_monotonic() {
+        let tp = TimeProvider::new_mock(1_700_000_000, 1.0);
+        tp.advance(0, 300);
+        let mono_before = tp.monotonic_secs();
+        assert!(mono_before >= 300);
+
+        tp.set_wall_clock_secs(1_795_014_000);
+        let actual = tp.wall_clock_secs();
+        assert!((actual - 1_795_014_000).abs() <= 1);
+        assert!(tp.monotonic_secs() >= mono_before);
+    }
 }
