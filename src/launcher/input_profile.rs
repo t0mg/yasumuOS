@@ -254,6 +254,61 @@ pub fn parse_cfg_map(raw: &str) -> HashMap<String, String> {
     map
 }
 
+fn extract_include_paths(raw: &str, base_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut includes = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("#include") else {
+            continue;
+        };
+        if !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let raw_path = rest.trim().trim_matches('"').trim_matches('\'').trim();
+        if raw_path.is_empty() {
+            continue;
+        }
+        let pb = PathBuf::from(raw_path);
+        let resolved = if pb.is_absolute() {
+            pb
+        } else if let Some(dir) = base_dir {
+            dir.join(pb)
+        } else {
+            pb
+        };
+        includes.push(resolved);
+    }
+    includes
+}
+
+/// Parses a RetroArch `.cfg` string while expanding `#include "..."` directives (up to 4 levels deep).
+/// Parent keys override included keys, matching RetroArch's config precedence.
+pub fn parse_cfg_map_with_includes(
+    raw: &str,
+    base_dir: Option<&Path>,
+) -> HashMap<String, String> {
+    parse_cfg_map_with_includes_depth(raw, base_dir, 0)
+}
+
+fn parse_cfg_map_with_includes_depth(
+    raw: &str,
+    base_dir: Option<&Path>,
+    depth: u8,
+) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    if depth < 4 {
+        for inc_path in extract_include_paths(raw, base_dir) {
+            if let Ok(inc_raw) = fs::read_to_string(&inc_path) {
+                let inc_map =
+                    parse_cfg_map_with_includes_depth(&inc_raw, inc_path.parent(), depth + 1);
+                map.extend(inc_map);
+            }
+        }
+    }
+    map.extend(parse_cfg_map(raw));
+    map
+}
+
 fn non_nul(val: Option<&String>) -> Option<String> {
     let v = val?.trim();
     if v.is_empty() || v.eq_ignore_ascii_case("nul") || v.eq_ignore_ascii_case("null") {
@@ -296,6 +351,14 @@ fn read_menu_bind(map: &HashMap<String, String>) -> Option<RetroBind> {
 /// or a standard `retroarch.cfg` file (`input_player1_a_btn = ...`).
 pub fn parse_profile_from_cfg(raw: &str, source: &str, joypad_index: &str) -> DeviceInputProfile {
     let map = parse_cfg_map(raw);
+    parse_profile_from_map(&map, source, joypad_index)
+}
+
+fn parse_profile_from_map(
+    map: &HashMap<String, String>,
+    source: &str,
+    joypad_index: &str,
+) -> DeviceInputProfile {
     let prefix = if non_nul(map.get("input_player1_a_btn")).is_some()
         || non_nul(map.get("input_player1_b_btn")).is_some()
         || non_nul(map.get("input_player1_start_btn")).is_some()
@@ -327,31 +390,31 @@ pub fn parse_profile_from_cfg(raw: &str, source: &str, joypad_index: &str) -> De
         joypad_driver,
         joypad_index: non_nul(map.get("input_player1_joypad_index"))
             .unwrap_or_else(|| joypad_index.to_string()),
-        a: read_bind(&map, prefix, "a"),
-        b: read_bind(&map, prefix, "b"),
-        x: read_bind(&map, prefix, "x"),
-        y: read_bind(&map, prefix, "y"),
-        l: read_bind(&map, prefix, "l"),
-        r: read_bind(&map, prefix, "r"),
-        l2: read_bind(&map, prefix, "l2"),
-        r2: read_bind(&map, prefix, "r2"),
-        l3: read_bind(&map, prefix, "l3"),
-        r3: read_bind(&map, prefix, "r3"),
-        select: read_bind(&map, prefix, "select"),
-        start: read_bind(&map, prefix, "start"),
-        up: read_bind(&map, prefix, "up"),
-        down: read_bind(&map, prefix, "down"),
-        left: read_bind(&map, prefix, "left"),
-        right: read_bind(&map, prefix, "right"),
-        l_x_plus: read_bind(&map, prefix, "l_x_plus"),
-        l_x_minus: read_bind(&map, prefix, "l_x_minus"),
-        l_y_plus: read_bind(&map, prefix, "l_y_plus"),
-        l_y_minus: read_bind(&map, prefix, "l_y_minus"),
-        r_x_plus: read_bind(&map, prefix, "r_x_plus"),
-        r_x_minus: read_bind(&map, prefix, "r_x_minus"),
-        r_y_plus: read_bind(&map, prefix, "r_y_plus"),
-        r_y_minus: read_bind(&map, prefix, "r_y_minus"),
-        menu: read_menu_bind(&map),
+        a: read_bind(map, prefix, "a"),
+        b: read_bind(map, prefix, "b"),
+        x: read_bind(map, prefix, "x"),
+        y: read_bind(map, prefix, "y"),
+        l: read_bind(map, prefix, "l"),
+        r: read_bind(map, prefix, "r"),
+        l2: read_bind(map, prefix, "l2"),
+        r2: read_bind(map, prefix, "r2"),
+        l3: read_bind(map, prefix, "l3"),
+        r3: read_bind(map, prefix, "r3"),
+        select: read_bind(map, prefix, "select"),
+        start: read_bind(map, prefix, "start"),
+        up: read_bind(map, prefix, "up"),
+        down: read_bind(map, prefix, "down"),
+        left: read_bind(map, prefix, "left"),
+        right: read_bind(map, prefix, "right"),
+        l_x_plus: read_bind(map, prefix, "l_x_plus"),
+        l_x_minus: read_bind(map, prefix, "l_x_minus"),
+        l_y_plus: read_bind(map, prefix, "l_y_plus"),
+        l_y_minus: read_bind(map, prefix, "l_y_minus"),
+        r_x_plus: read_bind(map, prefix, "r_x_plus"),
+        r_x_minus: read_bind(map, prefix, "r_x_minus"),
+        r_y_plus: read_bind(map, prefix, "r_y_plus"),
+        r_y_minus: read_bind(map, prefix, "r_y_minus"),
+        menu: read_menu_bind(map),
     }
 }
 
@@ -384,8 +447,71 @@ fn read_muos_preferred_pad_name() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// Checks Linux sysfs `capabilities/key` bitmap for any `BTN_JOYSTICK` (`0x120`) or
+/// `BTN_GAMEPAD` (`0x130..=0x13f`) button bits.
+fn event_has_gamepad_caps(dev_dir: &Path) -> bool {
+    let Ok(raw) = fs::read_to_string(dev_dir.join("capabilities/key")) else {
+        return false;
+    };
+    let words: Vec<usize> = raw
+        .split_whitespace()
+        .rev()
+        .filter_map(|tok| usize::from_str_radix(tok, 16).ok())
+        .collect();
+    let word_bits = usize::BITS as usize;
+    for bit in 0x120usize..=0x13fusize {
+        let word_idx = bit / word_bits;
+        let bit_idx = bit % word_bits;
+        if let Some(&w) = words.get(word_idx) {
+            if ((w >> bit_idx) & 1) != 0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn read_live_input_entry(dev_dir: &Path, index: usize) -> Option<LiveJoystickInfo> {
+    let name = fs::read_to_string(dev_dir.join("name")).ok()?;
+    let trimmed = name.trim();
+    if is_internal_or_non_gamepad_name(trimmed) {
+        return None;
+    }
+    let vendor_id = fs::read_to_string(dev_dir.join("id/vendor"))
+        .ok()
+        .and_then(|s| u16::from_str_radix(s.trim(), 16).ok());
+    let product_id = fs::read_to_string(dev_dir.join("id/product"))
+        .ok()
+        .and_then(|s| u16::from_str_radix(s.trim(), 16).ok());
+    Some(LiveJoystickInfo {
+        index,
+        name: trimmed.to_string(),
+        vendor_id,
+        product_id,
+    })
+}
+
+fn find_named_joystick(
+    candidates: &[LiveJoystickInfo],
+    preferred_name: Option<&str>,
+) -> Option<LiveJoystickInfo> {
+    if let Some(pref) = preferred_name {
+        if let Some(found) = candidates
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case(pref))
+        {
+            return Some(found.clone());
+        }
+    }
+    candidates
+        .iter()
+        .find(|c| c.name.eq_ignore_ascii_case("muOS-Keys"))
+        .cloned()
+}
+
 /// Reads the active handheld gamepad's name and VID/PID from `/sys/class/input/js*`,
-/// skipping internal raw sources like `muOS-Input-Source` and prioritizing muOS's
+/// falling back to `/sys/class/input/event*` on kernels where `joydev` does not expose `js*`
+/// nodes. Skips internal raw sources like `muOS-Input-Source` and prioritizes muOS's
 /// configured `/opt/muos/device/config/sdl/name` (e.g., `muOS-Keys`).
 pub fn detect_live_joystick() -> Option<LiveJoystickInfo> {
     let preferred = read_muos_preferred_pad_name();
@@ -396,45 +522,74 @@ fn detect_live_joystick_in(
     sys_input_dir: &Path,
     preferred_name: Option<&str>,
 ) -> Option<LiveJoystickInfo> {
-    let mut candidates = Vec::new();
-    for idx in 0..8usize {
+    let mut js_candidates = Vec::new();
+    for idx in 0..16usize {
         let dev_dir = sys_input_dir.join(format!("js{}", idx)).join("device");
-        let Ok(name) = fs::read_to_string(dev_dir.join("name")) else {
-            continue;
-        };
-        let trimmed = name.trim();
-        if is_internal_or_non_gamepad_name(trimmed) {
-            continue;
+        if let Some(info) = read_live_input_entry(&dev_dir, idx) {
+            js_candidates.push(info);
         }
-        let vendor_id = fs::read_to_string(dev_dir.join("id/vendor"))
-            .ok()
-            .and_then(|s| u16::from_str_radix(s.trim(), 16).ok());
-        let product_id = fs::read_to_string(dev_dir.join("id/product"))
-            .ok()
-            .and_then(|s| u16::from_str_radix(s.trim(), 16).ok());
-        candidates.push(LiveJoystickInfo {
-            index: idx,
-            name: trimmed.to_string(),
-            vendor_id,
-            product_id,
-        });
     }
 
-    if let Some(pref) = preferred_name {
-        if let Some(found) = candidates
-            .iter()
-            .find(|c| c.name.eq_ignore_ascii_case(pref))
-        {
-            return Some(found.clone());
+    if let Some(found) = find_named_joystick(&js_candidates, preferred_name) {
+        return Some(found);
+    }
+
+    // Also inspect `/sys/class/input/event*` in case `muOS-Keys` (or another evdev gamepad)
+    // is not exposed as a `/sys/class/input/js*` node on this kernel.
+    let mut event_indices: Vec<usize> = fs::read_dir(sys_input_dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let s = name.to_str()?;
+            s.strip_prefix("event")?.parse::<usize>().ok()
+        })
+        .collect();
+    event_indices.sort_unstable();
+
+    let mut ev_candidates = Vec::new();
+    for idx in event_indices {
+        let dev_dir = sys_input_dir.join(format!("event{}", idx)).join("device");
+        let Some(info) = read_live_input_entry(&dev_dir, idx) else {
+            continue;
+        };
+        let is_known_pad = preferred_name
+            .map(|p| info.name.eq_ignore_ascii_case(p))
+            .unwrap_or(false)
+            || info.name.eq_ignore_ascii_case("muOS-Keys");
+        if is_known_pad || event_has_gamepad_caps(&dev_dir) {
+            ev_candidates.push(info);
         }
     }
-    if let Some(muos_keys) = candidates
-        .iter()
-        .find(|c| c.name.eq_ignore_ascii_case("muOS-Keys"))
-    {
-        return Some(muos_keys.clone());
+
+    if let Some(found) = find_named_joystick(&ev_candidates, preferred_name) {
+        return Some(found);
     }
-    candidates.into_iter().next()
+    js_candidates
+        .into_iter()
+        .next()
+        .or_else(|| ev_candidates.into_iter().next())
+}
+
+fn find_device_retroarch_cfg() -> Option<PathBuf> {
+    if let Ok(env_path) = std::env::var("YASUMU_DEVICE_RETROARCH_CFG") {
+        let pb = PathBuf::from(env_path.trim());
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    for candidate in [
+        "/opt/muos/device/control/retroarch.device.cfg",
+        "/opt/muos/device/control/retroarch/retroarch.cfg",
+    ] {
+        let pb = PathBuf::from(candidate);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    None
 }
 
 fn find_stock_retroarch_cfg() -> Option<PathBuf> {
@@ -448,8 +603,9 @@ fn find_stock_retroarch_cfg() -> Option<PathBuf> {
         "/opt/muos/share/info/config/retroarch.cfg",
         "/run/muos/storage/info/config/retroarch.cfg",
         "/mnt/mmc/MUOS/info/config/retroarch.cfg",
-        "/opt/muos/device/control/retroarch/retroarch.cfg",
         "/root/.config/retroarch/retroarch.cfg",
+        "/opt/muos/device/control/retroarch.device.cfg",
+        "/opt/muos/device/control/retroarch/retroarch.cfg",
     ] {
         let pb = PathBuf::from(candidate);
         if pb.is_file() {
@@ -503,6 +659,7 @@ pub fn match_autoconfig_profile(
             continue;
         }
         for entry in walkdir::WalkDir::new(root)
+            .follow_links(true)
             .max_depth(3)
             .into_iter()
             .filter_map(|e| e.ok())
@@ -600,8 +757,9 @@ pub fn match_autoconfig_profile(
 /// Resolves the best `DeviceInputProfile` for the current handheld using:
 /// 1. Explicit override file (`YASUMU_DEVICE_INPUT_CFG` or `/opt/yasumu/device-input.cfg`)
 /// 2. Live Linux joystick matched against RetroArch `autoconfig` profiles
-/// 3. Stock device `retroarch.cfg` Player 1 bindings
-/// 4. Built-in `muOS-Keys` H700 fallback
+/// 3. MustardOS device input config (`/opt/muos/device/control/retroarch.device.cfg` or `#include`)
+/// 4. Stock `retroarch.cfg` Player 1 bindings
+/// 5. Built-in `muOS-Keys` H700 fallback
 pub fn resolve_device_input_profile() -> DeviceInputProfile {
     let explicit_override = std::env::var("YASUMU_DEVICE_INPUT_CFG")
         .ok()
@@ -612,18 +770,22 @@ pub fn resolve_device_input_profile() -> DeviceInputProfile {
             p.is_file().then_some(p)
         });
 
+    let device_cfg_path = find_device_retroarch_cfg();
     let base_cfg_path = find_stock_retroarch_cfg();
     let base_cfg_raw = base_cfg_path
         .as_deref()
         .and_then(|p| fs::read_to_string(p).ok());
-    let base_cfg_map = base_cfg_raw.as_deref().map(parse_cfg_map);
+    let base_cfg_map = base_cfg_raw
+        .as_deref()
+        .map(|raw| parse_cfg_map_with_includes(raw, base_cfg_path.as_deref().and_then(Path::parent)));
     let autoconfig_dirs = collect_autoconfig_dirs(base_cfg_map.as_ref());
     let live_joy = detect_live_joystick();
 
-    resolve_device_input_profile_with(
+    resolve_device_input_profile_with_device_cfg(
         explicit_override.as_deref(),
         live_joy.as_ref(),
         &autoconfig_dirs,
+        device_cfg_path.as_deref(),
         base_cfg_path.as_deref(),
         base_cfg_raw.as_deref(),
     )
@@ -633,6 +795,24 @@ pub fn resolve_device_input_profile_with(
     explicit_override: Option<&Path>,
     live_joy: Option<&LiveJoystickInfo>,
     autoconfig_dirs: &[PathBuf],
+    base_cfg_path: Option<&Path>,
+    base_cfg_raw: Option<&str>,
+) -> DeviceInputProfile {
+    resolve_device_input_profile_with_device_cfg(
+        explicit_override,
+        live_joy,
+        autoconfig_dirs,
+        None,
+        base_cfg_path,
+        base_cfg_raw,
+    )
+}
+
+pub fn resolve_device_input_profile_with_device_cfg(
+    explicit_override: Option<&Path>,
+    live_joy: Option<&LiveJoystickInfo>,
+    autoconfig_dirs: &[PathBuf],
+    device_cfg_path: Option<&Path>,
     base_cfg_path: Option<&Path>,
     base_cfg_raw: Option<&str>,
 ) -> DeviceInputProfile {
@@ -650,12 +830,42 @@ pub fn resolve_device_input_profile_with(
         }
     }
 
-    let base_map = base_cfg_raw.map(parse_cfg_map);
-    let preferred_driver = base_map
+    // Resolve device-specific cfg either from explicit path or via `#include` in `retroarch.cfg`
+    let included_device_cfg = if device_cfg_path.is_none() {
+        base_cfg_raw.and_then(|raw| {
+            extract_include_paths(raw, base_cfg_path.and_then(Path::parent))
+                .into_iter()
+                .find(|p| {
+                    p.is_file()
+                        && p.file_name()
+                            .and_then(|n| n.to_str())
+                            .map(|n| n.to_ascii_lowercase().contains("device"))
+                            .unwrap_or(false)
+                })
+        })
+    } else {
+        None
+    };
+    let effective_device_cfg_path = device_cfg_path.or(included_device_cfg.as_deref());
+    let device_cfg_map = effective_device_cfg_path
+        .and_then(|p| fs::read_to_string(p).ok().map(|raw| (p, raw)))
+        .map(|(p, raw)| (p, parse_cfg_map_with_includes(&raw, p.parent())));
+
+    let base_map = base_cfg_raw
+        .map(|raw| parse_cfg_map_with_includes(raw, base_cfg_path.and_then(Path::parent)));
+    let preferred_driver = device_cfg_map
         .as_ref()
-        .and_then(|m| non_nul(m.get("input_joypad_driver")))
+        .and_then(|(_, m)| non_nul(m.get("input_joypad_driver")))
+        .or_else(|| {
+            base_map
+                .as_ref()
+                .and_then(|m| non_nul(m.get("input_joypad_driver")))
+        })
         .unwrap_or_else(|| "udev".to_string());
-    let base_menu_bind = base_map.as_ref().and_then(read_menu_bind);
+    let base_menu_bind = device_cfg_map
+        .as_ref()
+        .and_then(|(_, m)| read_menu_bind(m))
+        .or_else(|| base_map.as_ref().and_then(read_menu_bind));
     let is_muos_keys = live_joy
         .map(|j| j.name.eq_ignore_ascii_case("muOS-Keys"))
         .unwrap_or(false);
@@ -677,17 +887,31 @@ pub fn resolve_device_input_profile_with(
         }
     }
 
-    // 3. Stock device retroarch.cfg Player 1 bindings
+    // 3. MustardOS device-specific input config (`/opt/muos/device/control/retroarch.device.cfg`).
+    //    Authoritative for the active handheld's built-in controls even on a fresh install before
+    //    `CONFIGURE_RETROARCH` has generated `autoconfig/udev/muOS-Keys.cfg`.
+    if let Some((dev_path, ref dev_map)) = device_cfg_map {
+        let profile = parse_profile_from_map(
+            dev_map,
+            &format!("device_cfg:{}", dev_path.display()),
+            "0",
+        );
+        if profile.is_playable() {
+            return profile;
+        }
+    }
+
+    // 4. Stock device retroarch.cfg Player 1 bindings
     //    (skip stale/boilerplate retroarch.cfg binds if autodetect is enabled for `muOS-Keys`)
     let base_autodetect_on = base_map
         .as_ref()
         .and_then(|m| non_nul(m.get("input_autodetect_enable")))
         .map(|v| v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
-    if let (Some(path), Some(raw)) = (base_cfg_path, base_cfg_raw) {
+    if let (Some(path), Some(ref map)) = (base_cfg_path, base_map) {
         if !(is_muos_keys && base_autodetect_on) {
-            let profile = parse_profile_from_cfg(
-                raw,
+            let profile = parse_profile_from_map(
+                map,
                 &format!("retroarch_cfg:{}", path.display()),
                 "0",
             );
@@ -697,7 +921,7 @@ pub fn resolve_device_input_profile_with(
         }
     }
 
-    // 4. Built-in MustardOS muOS-Keys (Anbernic H700) fallback
+    // 5. Built-in MustardOS muOS-Keys (Anbernic H700) fallback
     let mut fallback = DeviceInputProfile::muos_keys_h700();
     if let Some(menu) = base_menu_bind {
         fallback.menu = Some(menu);
@@ -950,5 +1174,189 @@ input_right_btn = "h0right"
         assert_eq!(profile.l2, Some(RetroBind::Btn("6".into())));
         assert_eq!(profile.r2, Some(RetroBind::Btn("7".into())));
         assert_eq!(profile.menu, Some(RetroBind::Btn("10".into())));
+    }
+
+    #[test]
+    fn test_trimui_brick_pro_fresh_install_resolves_device_cfg_via_include_and_direct() {
+        let tmp = tempdir().unwrap();
+        let dev_cfg = tmp.path().join("retroarch.device.cfg");
+        fs::write(
+            &dev_cfg,
+            r#"
+input_driver = "udev"
+input_joypad_driver = "udev"
+input_enable_hotkey = "nul"
+input_enable_hotkey_btn = "10"
+input_player1_a_btn = "1"
+input_player1_b_btn = "0"
+input_player1_x_btn = "2"
+input_player1_y_btn = "3"
+input_player1_l_btn = "4"
+input_player1_r_btn = "5"
+input_player1_l2_btn = "6"
+input_player1_r2_btn = "7"
+input_player1_l3_btn = "11"
+input_player1_r3_btn = "12"
+input_player1_select_btn = "8"
+input_player1_start_btn = "9"
+input_player1_up_btn = "h0up"
+input_player1_down_btn = "h0down"
+input_player1_left_btn = "h0left"
+input_player1_right_btn = "h0right"
+input_player1_l_x_plus_axis = "+0"
+input_player1_l_x_minus_axis = "-0"
+input_player1_l_y_plus_axis = "+1"
+input_player1_l_y_minus_axis = "-1"
+"#,
+        )
+        .unwrap();
+
+        let base_cfg = tmp.path().join("retroarch.cfg");
+        let base_raw = format!(
+            "input_autodetect_enable = \"true\"\n#include \"{}\"\n",
+            dev_cfg.display()
+        );
+        fs::write(&base_cfg, &base_raw).unwrap();
+
+        let live = LiveJoystickInfo {
+            index: 0,
+            name: "muOS-Keys".to_string(),
+            vendor_id: Some(0x756d),
+            product_id: Some(0x0003),
+        };
+
+        // Even with input_autodetect_enable="true" and no generated muOS-Keys.cfg yet,
+        // `#include ".../retroarch.device.cfg"` yields Brick Pro's A=1, B=0 controls.
+        let via_include = resolve_device_input_profile_with(
+            None,
+            Some(&live),
+            &[],
+            Some(&base_cfg),
+            Some(&base_raw),
+        );
+        assert!(via_include.source.starts_with("device_cfg:"));
+        assert_eq!(via_include.a, Some(RetroBind::Btn("1".into())));
+        assert_eq!(via_include.b, Some(RetroBind::Btn("0".into())));
+        assert_eq!(via_include.l3, Some(RetroBind::Btn("11".into())));
+        assert_eq!(via_include.r3, Some(RetroBind::Btn("12".into())));
+        assert_eq!(via_include.menu, Some(RetroBind::Btn("10".into())));
+
+        // Also works directly via explicit device_cfg_path even if live_joy is None
+        let via_direct = resolve_device_input_profile_with_device_cfg(
+            None,
+            None,
+            &[],
+            Some(&dev_cfg),
+            None,
+            None,
+        );
+        assert_eq!(via_direct.a, Some(RetroBind::Btn("1".into())));
+        assert_eq!(via_direct.b, Some(RetroBind::Btn("0".into())));
+        assert_eq!(via_direct.menu, Some(RetroBind::Btn("10".into())));
+    }
+
+    #[test]
+    fn test_trimui_brick_autoconfig_inherits_menu_btn_12_from_device_cfg() {
+        let tmp = tempdir().unwrap();
+        let dev_cfg = tmp.path().join("retroarch.device.cfg");
+        fs::write(
+            &dev_cfg,
+            r#"
+input_driver = "udev"
+input_joypad_driver = "udev"
+input_enable_hotkey_btn = "12"
+input_player1_a_btn = "3"
+input_player1_b_btn = "2"
+input_player1_x_btn = "4"
+input_player1_y_btn = "5"
+input_player1_l_btn = "6"
+input_player1_r_btn = "7"
+input_player1_l2_btn = "8"
+input_player1_r2_btn = "9"
+input_player1_select_btn = "10"
+input_player1_start_btn = "11"
+input_player1_up_btn = "h0up"
+input_player1_down_btn = "h0down"
+input_player1_left_btn = "h0left"
+input_player1_right_btn = "h0right"
+"#,
+        )
+        .unwrap();
+
+        let udev_dir = tmp.path().join("autoconfig/udev");
+        fs::create_dir_all(&udev_dir).unwrap();
+        // Matches the exact format generated by muOS CONFIGURE_RETROARCH (omits hotkey btn)
+        fs::write(
+            udev_dir.join("muOS-Keys.cfg"),
+            r#"
+input_driver = "udev"
+input_joypad_driver = "udev"
+input_device = "muOS-Keys"
+input_vendor_id = "30061"
+input_product_id = "3"
+input_a_btn = "3"
+input_b_btn = "2"
+input_x_btn = "4"
+input_y_btn = "5"
+input_l_btn = "6"
+input_r_btn = "7"
+input_l2_btn = "8"
+input_r2_btn = "9"
+input_select_btn = "10"
+input_start_btn = "11"
+input_up_btn = "h0up"
+input_down_btn = "h0down"
+input_left_btn = "h0left"
+input_right_btn = "h0right"
+"#,
+        )
+        .unwrap();
+
+        let live = LiveJoystickInfo {
+            index: 2,
+            name: "muOS-Keys".to_string(),
+            vendor_id: Some(0x756d),
+            product_id: Some(0x0003),
+        };
+
+        let profile = resolve_device_input_profile_with_device_cfg(
+            None,
+            Some(&live),
+            &[tmp.path().join("autoconfig")],
+            Some(&dev_cfg),
+            None,
+            None,
+        );
+        assert!(profile.source.starts_with("autoconfig:"));
+        assert_eq!(profile.a, Some(RetroBind::Btn("3".into())));
+        assert_eq!(profile.b, Some(RetroBind::Btn("2".into())));
+        assert_eq!(profile.select, Some(RetroBind::Btn("10".into())));
+        assert_eq!(profile.menu, Some(RetroBind::Btn("12".into())));
+    }
+
+    #[test]
+    fn test_detect_live_joystick_falls_back_to_evdev_event_nodes() {
+        let tmp = tempdir().unwrap();
+        let sys_in = tmp.path().join("sys_input");
+
+        // No js* nodes exist; only event0 (power key), event1 (muOS-Input-Source), event2 (muOS-Keys)
+        fs::create_dir_all(sys_in.join("event0/device/id")).unwrap();
+        fs::write(sys_in.join("event0/device/name"), "axp2202-pek\n").unwrap();
+
+        fs::create_dir_all(sys_in.join("event1/device/id")).unwrap();
+        fs::write(sys_in.join("event1/device/name"), "muOS-Input-Source\n").unwrap();
+        fs::write(sys_in.join("event1/device/id/vendor"), "0001\n").unwrap();
+        fs::write(sys_in.join("event1/device/id/product"), "0001\n").unwrap();
+
+        fs::create_dir_all(sys_in.join("event2/device/id")).unwrap();
+        fs::write(sys_in.join("event2/device/name"), "muOS-Keys\n").unwrap();
+        fs::write(sys_in.join("event2/device/id/vendor"), "756d\n").unwrap();
+        fs::write(sys_in.join("event2/device/id/product"), "0003\n").unwrap();
+
+        let live = detect_live_joystick_in(&sys_in, Some("muOS-Keys")).unwrap();
+        assert_eq!(live.name, "muOS-Keys");
+        assert_eq!(live.index, 2);
+        assert_eq!(live.vendor_id, Some(0x756d));
+        assert_eq!(live.product_id, Some(0x0003));
     }
 }

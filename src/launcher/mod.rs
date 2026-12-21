@@ -750,7 +750,8 @@ pub fn run_launcher_with_size(
 
         if let Some(game) = app.pending_game.take() {
             let lang = Language::from_code(&app.status.language);
-            if let Some(st) = execute_retroarch_game(&socket_path, &game, lang, screen_h) {
+            if let Some(st) = execute_retroarch_game(&socket_path, &game, lang, screen_w, screen_h)
+            {
                 app.apply_status(st);
             } else {
                 app.refresh_status();

@@ -12,6 +12,13 @@ YASUMU_SPLASH="${YASUMU_DIR}/bootlogo.bmp"
 STOCK_FRONTEND="/opt/muos/script/mux/frontend.sh.orig"
 STOCK_MUXLAUNCH="/opt/muos/extra/muxlaunch"
 
+# Inherit MustardOS's standard runtime environment (HOME=/root, XDG_RUNTIME_DIR,
+# PIPEWIRE_RUNTIME_DIR, ALSA_CONFIG, LD_LIBRARY_PATH) just like stock frontend.sh.
+if [ -f /opt/muos/script/var/base.sh ]; then
+    . /opt/muos/script/var/base.sh
+fi
+[ -z "${HOME:-}" ] && HOME="/root" && export HOME
+
 if [ -f "${YASUMU_DIR}/logging_enabled" ]; then
     LOG_DIR="/mnt/mmc/yasumu-logs"
     mkdir -p "$LOG_DIR" 2>/dev/null || LOG_DIR="/var/log"

@@ -109,10 +109,81 @@ fn supports_trigger_speed_hotkeys(system_badge: &str) -> bool {
     )
 }
 
+const MUOS_RETROARCH_LAUNCH_WRAPPER: &str = r#"if [ -f /opt/muos/script/var/retro.sh ]; then
+    . /opt/muos/script/var/retro.sh
+elif [ -f /opt/muos/script/var/func.sh ]; then
+    . /opt/muos/script/var/func.sh
+fi
+[ -z "${HOME:-}" ] && HOME=/root && export HOME
+mkdir -p "$HOME/.config" 2>/dev/null || true
+if command -v SETUP_SDL_ENVIRONMENT >/dev/null 2>&1; then
+    SETUP_SDL_ENVIRONMENT skip_blitter >/dev/null || true
+fi
+if command -v CONFIGURE_RETROARCH >/dev/null 2>&1; then
+    CONFIGURE_RETROARCH >/dev/null || true
+fi
+exec "$@"
+"#;
+
+fn has_muos_retroarch_env_scripts() -> bool {
+    let custom_bin = std::env::var("QUOS_RETROARCH_BIN")
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    if custom_bin {
+        return false;
+    }
+    Path::new("/opt/muos/script/var/retro.sh").is_file()
+        || Path::new("/opt/muos/script/var/func.sh").is_file()
+}
+
+fn build_retroarch_args(
+    override_cfg: &str,
+    lang_cfg_path: &str,
+    core_path: &Path,
+    rom_path: &str,
+) -> Vec<String> {
+    let mut args = vec!["-f".to_string()];
+    if Path::new(override_cfg).is_file() {
+        args.push("--appendconfig".to_string());
+        args.push(format!("{}|{}", override_cfg, lang_cfg_path));
+    } else {
+        args.push("--appendconfig".to_string());
+        args.push(lang_cfg_path.to_string());
+    }
+    args.push("-L".to_string());
+    args.push(core_path.to_string_lossy().into_owned());
+    args.push(rom_path.to_string());
+    args
+}
+
+fn build_retroarch_command(
+    retroarch_bin: &str,
+    ra_args: &[String],
+    use_muos_env: bool,
+) -> Command {
+    if use_muos_env {
+        // Run muOS's `SETUP_SDL_ENVIRONMENT skip_blitter` + `CONFIGURE_RETROARCH` (matching
+        // `script/launch/lr-general.sh`) before `exec`ing RetroArch so the child keeps the exact
+        // same PID for playtime tracking and clean exit signaling.
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg(MUOS_RETROARCH_LAUNCH_WRAPPER)
+            .arg("yasumu-retroarch")
+            .arg(retroarch_bin)
+            .args(ra_args);
+        cmd
+    } else {
+        let mut cmd = Command::new(retroarch_bin);
+        cmd.args(ra_args);
+        cmd
+    }
+}
+
 fn build_dynamic_retroarch_cfg(
     system_badge: &str,
     lang: Language,
     font_path: Option<&Path>,
+    screen_width: u32,
     screen_height: u32,
     input_profile: &DeviceInputProfile,
 ) -> String {
@@ -133,6 +204,20 @@ fn build_dynamic_retroarch_cfg(
         dynamic_cfg.push_str(&format!("video_font_path = \"{}\"\n", font_path.display()));
     }
 
+    // Explicitly enforce fullscreen + native panel resolution so high-DPI screens (e.g. 1024x768
+    // TrimUI Brick / Brick Pro, 1280x720 Smart Pro) never render in a bottom-left sub-viewport.
+    dynamic_cfg.push_str(&format!(
+        "video_fullscreen = \"true\"\n\
+         video_fullscreen_x = \"{w}\"\n\
+         video_fullscreen_y = \"{h}\"\n\
+         video_window_auto_width_max = \"{w}\"\n\
+         video_window_auto_height_max = \"{h}\"\n\
+         custom_viewport_width = \"{w}\"\n\
+         custom_viewport_height = \"{h}\"\n",
+        w = screen_width,
+        h = screen_height
+    ));
+
     // Prefer muOS's unified /run/muos/storage/save/{state,file} symlinks when available
     // (supports SD2 / union storage across all muOS devices)
     if Path::new("/run/muos/storage/save/state").is_dir() {
@@ -152,6 +237,7 @@ pub(super) fn execute_retroarch_game(
     socket_path: &Path,
     game: &DiscoveredGame,
     lang: Language,
+    screen_width: u32,
     screen_height: u32,
 ) -> Option<DaemonStatus> {
     let retroarch_bin = find_retroarch_binary();
@@ -163,7 +249,7 @@ pub(super) fn execute_retroarch_game(
     let input_profile = resolve_device_input_profile();
     if let Some(joy) = detect_live_joystick() {
         eprintln!(
-            "[yasumu-launcher] live joystick: js{} name={:?} vid={:?} pid={:?}",
+            "[yasumu-launcher] live joystick: idx={} name={:?} vid={:?} pid={:?}",
             joy.index, joy.name, joy.vendor_id, joy.product_id
         );
     }
@@ -177,7 +263,7 @@ pub(super) fn execute_retroarch_game(
         input_profile.r2
     );
 
-    // Write dynamic RetroArch user_language + OSD font + resolved device controls & L2/R2 speed hotkeys
+    // Write dynamic RetroArch user_language + OSD font + native fullscreen + resolved device controls
     let lang_cfg_path = "/tmp/yasumu-lang.cfg";
     let font_path = cached_retroarch_ttf_font();
     if let Some(fp) = font_path {
@@ -187,23 +273,22 @@ pub(super) fn execute_retroarch_game(
         &game.system_badge,
         lang,
         font_path,
+        screen_width,
         screen_height,
         &input_profile,
     );
     let _ = fs::write(lang_cfg_path, dynamic_cfg);
 
-    let mut cmd = Command::new(&retroarch_bin);
-    if Path::new(&override_cfg).is_file() {
-        cmd.arg("--appendconfig")
-            .arg(format!("{}|{}", override_cfg, lang_cfg_path));
-    } else {
-        cmd.arg("--appendconfig").arg(lang_cfg_path);
-    }
-    cmd.arg("-L").arg(&core_path).arg(&game.rom_path);
+    let ra_args = build_retroarch_args(&override_cfg, lang_cfg_path, &core_path, &game.rom_path);
+    let use_muos_env = has_muos_retroarch_env_scripts();
+    let mut cmd = build_retroarch_command(&retroarch_bin, &ra_args, use_muos_env);
 
     eprintln!(
-        "[yasumu-launcher] spawning RetroArch: bin={} core={} (exists={}) rom={}",
+        "[yasumu-launcher] spawning RetroArch: bin={} muos_env={} screen={}x{} core={} (exists={}) rom={}",
         retroarch_bin,
+        use_muos_env,
+        screen_width,
+        screen_height,
         core_path.display(),
         core_path.is_file(),
         game.rom_path
@@ -240,7 +325,7 @@ mod tests {
     fn test_dynamic_retroarch_cfg_enables_l2_r2_speed_hotkeys_for_classic_systems() {
         let profile = DeviceInputProfile::muos_keys_h700();
         for sys in ["GB", "GBC", "GBA", "NES", "SNES", "MD", "SEGA", "PCE", "PICO8"] {
-            let cfg = build_dynamic_retroarch_cfg(sys, Language::En, None, 480, &profile);
+            let cfg = build_dynamic_retroarch_cfg(sys, Language::En, None, 640, 480, &profile);
             assert!(cfg.contains("input_hold_fast_forward_btn = \"7\""), "{}", sys);
             assert!(cfg.contains("input_rewind_btn = \"6\""), "{}", sys);
             assert!(cfg.contains("rewind_enable = \"true\""), "{}", sys);
@@ -253,7 +338,7 @@ mod tests {
     fn test_dynamic_retroarch_cfg_preserves_l2_r2_for_ps1_n64_nds() {
         let profile = DeviceInputProfile::muos_keys_h700();
         for sys in ["PS1", "N64", "NDS", "RETRO"] {
-            let cfg = build_dynamic_retroarch_cfg(sys, Language::En, None, 480, &profile);
+            let cfg = build_dynamic_retroarch_cfg(sys, Language::En, None, 640, 480, &profile);
             assert!(cfg.contains("input_hold_fast_forward_btn = \"nul\""), "{}", sys);
             assert!(cfg.contains("input_rewind_btn = \"nul\""), "{}", sys);
             assert!(cfg.contains("input_player1_l2_btn = \"6\""), "{}", sys);
@@ -263,21 +348,55 @@ mod tests {
     }
 
     #[test]
-    fn test_dynamic_retroarch_cfg_scales_osd_font_with_resolution() {
+    fn test_dynamic_retroarch_cfg_scales_osd_font_and_fullscreen_with_resolution() {
         let profile = DeviceInputProfile::muos_keys_h700();
-        let cfg_480 = build_dynamic_retroarch_cfg("GBA", Language::En, None, 480, &profile);
+        let cfg_480 = build_dynamic_retroarch_cfg("GBA", Language::En, None, 640, 480, &profile);
         assert!(cfg_480.contains("video_font_size = \"30.000000\""));
+        assert!(cfg_480.contains("video_fullscreen = \"true\""));
+        assert!(cfg_480.contains("video_fullscreen_x = \"640\""));
+        assert!(cfg_480.contains("video_fullscreen_y = \"480\""));
 
-        let cfg_720 = build_dynamic_retroarch_cfg("GBA", Language::En, None, 720, &profile);
+        let cfg_720 = build_dynamic_retroarch_cfg("GBA", Language::En, None, 1280, 720, &profile);
         assert!(cfg_720.contains("video_font_size = \"45.000000\""));
+        assert!(cfg_720.contains("video_fullscreen_x = \"1280\""));
+        assert!(cfg_720.contains("video_fullscreen_y = \"720\""));
 
-        let cfg_768 = build_dynamic_retroarch_cfg("SNES", Language::En, None, 768, &profile);
+        let cfg_768 = build_dynamic_retroarch_cfg("SNES", Language::En, None, 1024, 768, &profile);
         assert!(cfg_768.contains("video_font_size = \"48.000000\""));
+        assert!(cfg_768.contains("video_fullscreen = \"true\""));
+        assert!(cfg_768.contains("video_fullscreen_x = \"1024\""));
+        assert!(cfg_768.contains("video_fullscreen_y = \"768\""));
+        assert!(cfg_768.contains("custom_viewport_width = \"1024\""));
+        assert!(cfg_768.contains("custom_viewport_height = \"768\""));
 
-        let cfg_480_snes = build_dynamic_retroarch_cfg("SNES", Language::Fr, None, 480, &profile);
+        let cfg_480_snes =
+            build_dynamic_retroarch_cfg("SNES", Language::Fr, None, 640, 480, &profile);
         assert!(cfg_480_snes.contains("video_font_size = \"30.000000\""));
 
-        let cfg_1080 = build_dynamic_retroarch_cfg("GBA", Language::En, None, 1080, &profile);
+        let cfg_1080 = build_dynamic_retroarch_cfg("GBA", Language::En, None, 1920, 1080, &profile);
         assert!(cfg_1080.contains("video_font_size = \"67.500000\""));
+    }
+
+    #[test]
+    fn test_retroarch_args_include_fullscreen_flag_and_muos_wrapper_preserves_argv() {
+        let args = build_retroarch_args(
+            "/nonexistent/override.cfg",
+            "/tmp/yasumu-lang.cfg",
+            Path::new("/opt/muos/share/core/snes9x_libretro.so"),
+            "/mnt/mmc/ROMS/SNES/Super Mario World (USA) [!].sfc",
+        );
+        assert_eq!(args[0], "-f");
+        assert_eq!(args[1], "--appendconfig");
+        assert_eq!(args[2], "/tmp/yasumu-lang.cfg");
+        assert_eq!(args[3], "-L");
+        assert_eq!(args[4], "/opt/muos/share/core/snes9x_libretro.so");
+        assert_eq!(args[5], "/mnt/mmc/ROMS/SNES/Super Mario World (USA) [!].sfc");
+
+        // Verify the `/bin/sh -c` wrapper preserves exact argv verbatim via `exec "$@"`
+        let mut cmd = build_retroarch_command("/bin/echo", &args, true);
+        let out = cmd.output().expect("run wrapper with /bin/echo");
+        assert!(out.status.success());
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("-f --appendconfig /tmp/yasumu-lang.cfg -L /opt/muos/share/core/snes9x_libretro.so /mnt/mmc/ROMS/SNES/Super Mario World (USA) [!].sfc"));
     }
 }
