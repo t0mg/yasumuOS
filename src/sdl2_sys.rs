@@ -22,10 +22,12 @@ pub const SDL_TEXTUREACCESS_STREAMING: c_int = 1;
 
 pub const SDL_QUIT: u32 = 0x100;
 pub const SDL_KEYDOWN: u32 = 0x300;
+pub const SDL_KEYUP: u32 = 0x301;
 pub const SDL_JOYHATMOTION: u32 = 0x602;
 pub const SDL_JOYBUTTONDOWN: u32 = 0x603;
 pub const SDL_CONTROLLERAXISMOTION: u32 = 0x650;
 pub const SDL_CONTROLLERBUTTONDOWN: u32 = 0x651;
+pub const SDL_CONTROLLERBUTTONUP: u32 = 0x652;
 
 // SDL_Keycode constants
 pub const SDLK_RETURN: i32 = 13;

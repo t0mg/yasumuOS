@@ -538,43 +538,209 @@ impl LauncherApp {
 
 }
 
-/// Tracks left-stick tilt state with deadzone hysteresis so stick navigation emits one crisp
-/// directional step per push without jittery double-firing.
+/// Tracks left-stick tilt state with deadzone hysteresis, post-release debounce, and dominant-axis
+/// filtering so small handheld thumbsticks emit one crisp directional step without double-firing
+/// or spring snap-back misfires.
 #[derive(Debug, Default)]
 pub struct AnalogStickState {
     x_dir: i8, // -1 = left, 0 = neutral, 1 = right
     y_dir: i8, // -1 = up,   0 = neutral, 1 = down
+    raw_x: i16,
+    raw_y: i16,
+    last_x_fire: Option<Instant>,
+    last_y_fire: Option<Instant>,
+    last_x_release: Option<Instant>,
+    last_y_release: Option<Instant>,
 }
 
 impl AnalogStickState {
-    const ENGAGE_THRESHOLD: i16 = 18_000;
-    const RELEASE_THRESHOLD: i16 = 9_000;
+    const ENGAGE_THRESHOLD: i16 = 20_000;
+    const RELEASE_THRESHOLD: i16 = 10_000;
+    const REENGAGE_DEBOUNCE: Duration = Duration::from_millis(120);
 
     pub fn update_axis(&mut self, axis: u8, value: i16) -> Option<InputAction> {
+        self.update_axis_at(axis, value, Instant::now())
+    }
+
+    pub fn update_axis_at(&mut self, axis: u8, value: i16, now: Instant) -> Option<InputAction> {
         match axis {
             SDL_CONTROLLER_AXIS_LEFTX => {
-                if value <= -Self::ENGAGE_THRESHOLD && self.x_dir != -1 {
-                    self.x_dir = -1;
-                    return Some(InputAction::Left);
-                } else if value >= Self::ENGAGE_THRESHOLD && self.x_dir != 1 {
-                    self.x_dir = 1;
-                    return Some(InputAction::Right);
-                } else if value.abs() <= Self::RELEASE_THRESHOLD {
-                    self.x_dir = 0;
+                self.raw_x = value;
+                if value.unsigned_abs() <= Self::RELEASE_THRESHOLD as u16 {
+                    if self.x_dir != 0 {
+                        self.x_dir = 0;
+                        self.last_x_release = Some(now);
+                    }
+                    return None;
+                }
+                let want = if value <= -Self::ENGAGE_THRESHOLD {
+                    -1
+                } else if value >= Self::ENGAGE_THRESHOLD {
+                    1
+                } else {
+                    0
+                };
+                if want != 0 && want != self.x_dir {
+                    // Reject stray cross-axis wobble when Y is strongly dominant
+                    if (self.raw_y as i32).abs() > (value as i32).abs() * 3 / 2 {
+                        return None;
+                    }
+                    let cooled = self
+                        .last_x_release
+                        .map(|t| now.saturating_duration_since(t) >= Self::REENGAGE_DEBOUNCE)
+                        .unwrap_or(true)
+                        && self
+                            .last_x_fire
+                            .map(|t| now.saturating_duration_since(t) >= Self::REENGAGE_DEBOUNCE)
+                            .unwrap_or(true);
+                    if !cooled {
+                        return None;
+                    }
+                    self.x_dir = want;
+                    self.last_x_fire = Some(now);
+                    return Some(if want < 0 {
+                        InputAction::Left
+                    } else {
+                        InputAction::Right
+                    });
                 }
             }
             SDL_CONTROLLER_AXIS_LEFTY => {
-                if value <= -Self::ENGAGE_THRESHOLD && self.y_dir != -1 {
-                    self.y_dir = -1;
-                    return Some(InputAction::Up);
-                } else if value >= Self::ENGAGE_THRESHOLD && self.y_dir != 1 {
-                    self.y_dir = 1;
-                    return Some(InputAction::Down);
-                } else if value.abs() <= Self::RELEASE_THRESHOLD {
-                    self.y_dir = 0;
+                self.raw_y = value;
+                if value.unsigned_abs() <= Self::RELEASE_THRESHOLD as u16 {
+                    if self.y_dir != 0 {
+                        self.y_dir = 0;
+                        self.last_y_release = Some(now);
+                    }
+                    return None;
+                }
+                let want = if value <= -Self::ENGAGE_THRESHOLD {
+                    -1
+                } else if value >= Self::ENGAGE_THRESHOLD {
+                    1
+                } else {
+                    0
+                };
+                if want != 0 && want != self.y_dir {
+                    // Reject stray cross-axis wobble when X is strongly dominant
+                    if (self.raw_x as i32).abs() > (value as i32).abs() * 3 / 2 {
+                        return None;
+                    }
+                    let cooled = self
+                        .last_y_release
+                        .map(|t| now.saturating_duration_since(t) >= Self::REENGAGE_DEBOUNCE)
+                        .unwrap_or(true)
+                        && self
+                            .last_y_fire
+                            .map(|t| now.saturating_duration_since(t) >= Self::REENGAGE_DEBOUNCE)
+                            .unwrap_or(true);
+                    if !cooled {
+                        return None;
+                    }
+                    self.y_dir = want;
+                    self.last_y_fire = Some(now);
+                    return Some(if want < 0 {
+                        InputAction::Up
+                    } else {
+                        InputAction::Down
+                    });
                 }
             }
             _ => {}
+        }
+        None
+    }
+
+    pub fn held_direction(&self) -> Option<InputAction> {
+        let ax = (self.raw_x as i32).abs();
+        let ay = (self.raw_y as i32).abs();
+        if self.y_dir != 0 && (self.x_dir == 0 || ay >= ax) {
+            Some(if self.y_dir < 0 {
+                InputAction::Up
+            } else {
+                InputAction::Down
+            })
+        } else if self.x_dir != 0 {
+            Some(if self.x_dir < 0 {
+                InputAction::Left
+            } else {
+                InputAction::Right
+            })
+        } else {
+            None
+        }
+    }
+}
+
+/// Unified directional input state supporting debounced analog stick + smooth continuous
+/// hold-to-repeat across D-pad, analog stick, joy hat, and keyboard arrows (for game list,
+/// PIN tumbler, and extra-time picker).
+#[derive(Debug, Default)]
+pub struct NavInputState {
+    pub stick: AnalogStickState,
+    held_button_dir: Option<InputAction>,
+    active_repeat_dir: Option<InputAction>,
+    next_repeat_at: Option<Instant>,
+}
+
+impl NavInputState {
+    const INITIAL_REPEAT_DELAY: Duration = Duration::from_millis(380);
+    const REPEAT_INTERVAL: Duration = Duration::from_millis(110);
+
+    pub fn on_direction_pressed(&mut self, dir: InputAction, from_button: bool, now: Instant) {
+        if from_button {
+            self.held_button_dir = Some(dir);
+        }
+        self.active_repeat_dir = Some(dir);
+        self.next_repeat_at = Some(now + Self::INITIAL_REPEAT_DELAY);
+    }
+
+    pub fn on_button_direction_released(&mut self, dir: InputAction) {
+        if self.held_button_dir == Some(dir) {
+            self.held_button_dir = None;
+        }
+        if self.held_button_dir.is_none() && self.stick.held_direction().is_none() {
+            self.active_repeat_dir = None;
+            self.next_repeat_at = None;
+        }
+    }
+
+    pub fn clear_button_direction(&mut self) {
+        self.held_button_dir = None;
+        if self.stick.held_direction().is_none() {
+            self.active_repeat_dir = None;
+            self.next_repeat_at = None;
+        }
+    }
+
+    pub fn update_stick_at(&mut self, axis: u8, value: i16, now: Instant) -> Option<InputAction> {
+        let emitted = self.stick.update_axis_at(axis, value, now);
+        if let Some(dir) = emitted {
+            self.on_direction_pressed(dir, false, now);
+        } else if self.held_button_dir.is_none() && self.stick.held_direction().is_none() {
+            self.active_repeat_dir = None;
+            self.next_repeat_at = None;
+        }
+        emitted
+    }
+
+    pub fn poll_repeat_at(&mut self, now: Instant) -> Option<InputAction> {
+        let held = self.held_button_dir.or_else(|| self.stick.held_direction());
+        let Some(dir) = held else {
+            self.active_repeat_dir = None;
+            self.next_repeat_at = None;
+            return None;
+        };
+        if self.active_repeat_dir != Some(dir) {
+            self.active_repeat_dir = Some(dir);
+            self.next_repeat_at = Some(now + Self::INITIAL_REPEAT_DELAY);
+            return None;
+        }
+        if let Some(due) = self.next_repeat_at {
+            if now >= due {
+                self.next_repeat_at = Some(now + Self::REPEAT_INTERVAL);
+                return Some(dir);
+            }
         }
         None
     }
@@ -582,10 +748,11 @@ impl AnalogStickState {
 
 pub fn poll_input_action(
     has_game_controller: bool,
-    stick: &mut AnalogStickState,
+    nav: &mut NavInputState,
 ) -> Option<InputAction> {
     let mut ev = SDL_Event { bytes: [0u8; 64] };
     while unsafe { SDL_PollEvent(&mut ev) } != 0 {
+        let now = Instant::now();
         match ev.event_type() {
             SDL_QUIT => return Some(InputAction::QuitApp),
             SDL_KEYDOWN => {
@@ -593,10 +760,22 @@ pub fn poll_input_action(
                     continue;
                 }
                 match ev.keycode() {
-                    SDLK_UP => return Some(InputAction::Up),
-                    SDLK_DOWN => return Some(InputAction::Down),
-                    SDLK_LEFT => return Some(InputAction::Left),
-                    SDLK_RIGHT => return Some(InputAction::Right),
+                    SDLK_UP => {
+                        nav.on_direction_pressed(InputAction::Up, true, now);
+                        return Some(InputAction::Up);
+                    }
+                    SDLK_DOWN => {
+                        nav.on_direction_pressed(InputAction::Down, true, now);
+                        return Some(InputAction::Down);
+                    }
+                    SDLK_LEFT => {
+                        nav.on_direction_pressed(InputAction::Left, true, now);
+                        return Some(InputAction::Left);
+                    }
+                    SDLK_RIGHT => {
+                        nav.on_direction_pressed(InputAction::Right, true, now);
+                        return Some(InputAction::Right);
+                    }
                     SDLK_RETURN | SDLK_SPACE | SDLK_Z | SDLK_A => {
                         return Some(InputAction::Confirm)
                     }
@@ -610,14 +789,33 @@ pub fn poll_input_action(
                     _ => {}
                 }
             }
+            SDL_KEYUP => match ev.keycode() {
+                SDLK_UP => nav.on_button_direction_released(InputAction::Up),
+                SDLK_DOWN => nav.on_button_direction_released(InputAction::Down),
+                SDLK_LEFT => nav.on_button_direction_released(InputAction::Left),
+                SDLK_RIGHT => nav.on_button_direction_released(InputAction::Right),
+                _ => {}
+            },
             SDL_CONTROLLERBUTTONDOWN => {
                 let btn = ev.controller_button();
                 eprintln!("[yasumu-input] controller_btn={}", btn);
                 match btn {
-                    SDL_CONTROLLER_BUTTON_DPAD_UP => return Some(InputAction::Up),
-                    SDL_CONTROLLER_BUTTON_DPAD_DOWN => return Some(InputAction::Down),
-                    SDL_CONTROLLER_BUTTON_DPAD_LEFT => return Some(InputAction::Left),
-                    SDL_CONTROLLER_BUTTON_DPAD_RIGHT => return Some(InputAction::Right),
+                    SDL_CONTROLLER_BUTTON_DPAD_UP => {
+                        nav.on_direction_pressed(InputAction::Up, true, now);
+                        return Some(InputAction::Up);
+                    }
+                    SDL_CONTROLLER_BUTTON_DPAD_DOWN => {
+                        nav.on_direction_pressed(InputAction::Down, true, now);
+                        return Some(InputAction::Down);
+                    }
+                    SDL_CONTROLLER_BUTTON_DPAD_LEFT => {
+                        nav.on_direction_pressed(InputAction::Left, true, now);
+                        return Some(InputAction::Left);
+                    }
+                    SDL_CONTROLLER_BUTTON_DPAD_RIGHT => {
+                        nav.on_direction_pressed(InputAction::Right, true, now);
+                        return Some(InputAction::Right);
+                    }
                     SDL_CONTROLLER_BUTTON_A => return Some(InputAction::Confirm),
                     SDL_CONTROLLER_BUTTON_B => return Some(InputAction::Back),
                     SDL_CONTROLLER_BUTTON_X => return Some(InputAction::ActionX),
@@ -628,9 +826,22 @@ pub fn poll_input_action(
                     _ => {}
                 }
             }
+            SDL_CONTROLLERBUTTONUP => match ev.controller_button() {
+                SDL_CONTROLLER_BUTTON_DPAD_UP => nav.on_button_direction_released(InputAction::Up),
+                SDL_CONTROLLER_BUTTON_DPAD_DOWN => {
+                    nav.on_button_direction_released(InputAction::Down)
+                }
+                SDL_CONTROLLER_BUTTON_DPAD_LEFT => {
+                    nav.on_button_direction_released(InputAction::Left)
+                }
+                SDL_CONTROLLER_BUTTON_DPAD_RIGHT => {
+                    nav.on_button_direction_released(InputAction::Right)
+                }
+                _ => {}
+            },
             SDL_CONTROLLERAXISMOTION => {
                 if let Some(act) =
-                    stick.update_axis(ev.controller_axis(), ev.controller_axis_value())
+                    nav.update_stick_at(ev.controller_axis(), ev.controller_axis_value(), now)
                 {
                     return Some(act);
                 }
@@ -638,17 +849,22 @@ pub fn poll_input_action(
             SDL_JOYHATMOTION if !has_game_controller => {
                 let val = ev.joy_hat_value();
                 if (val & SDL_HAT_UP) != 0 {
+                    nav.on_direction_pressed(InputAction::Up, true, now);
                     return Some(InputAction::Up);
                 }
                 if (val & SDL_HAT_DOWN) != 0 {
+                    nav.on_direction_pressed(InputAction::Down, true, now);
                     return Some(InputAction::Down);
                 }
                 if (val & SDL_HAT_LEFT) != 0 {
+                    nav.on_direction_pressed(InputAction::Left, true, now);
                     return Some(InputAction::Left);
                 }
                 if (val & SDL_HAT_RIGHT) != 0 {
+                    nav.on_direction_pressed(InputAction::Right, true, now);
                     return Some(InputAction::Right);
                 }
+                nav.clear_button_direction();
             }
             SDL_JOYBUTTONDOWN if !has_game_controller => {
                 let btn = ev.controller_button();
@@ -710,7 +926,7 @@ pub fn run_launcher_with_size(
         // Scope `canvas` so SDL2 releases DRM/KMS & Mali framebuffer before spawning RetroArch
         {
             let canvas = SdlCanvas::new("yasumuOS Launcher", screen_w as i32, screen_h as i32)?;
-            let mut stick = AnalogStickState::default();
+            let mut nav = NavInputState::default();
             let mut frame_counter = 0u32;
             let mut dirty = true;
             while !app.should_exit && app.pending_game.is_none() {
@@ -721,7 +937,7 @@ pub fn run_launcher_with_size(
                 if !cooling_down {
                     app.input_cooldown_until = None;
                 }
-                while let Some(action) = poll_input_action(canvas.has_game_controller, &mut stick) {
+                while let Some(action) = poll_input_action(canvas.has_game_controller, &mut nav) {
                     if cooling_down && action != InputAction::QuitApp {
                         continue;
                     }
@@ -729,6 +945,12 @@ pub fn run_launcher_with_size(
                     dirty = true;
                     if app.pending_game.is_some() || app.should_exit {
                         break;
+                    }
+                }
+                if !cooling_down && app.pending_game.is_none() && !app.should_exit {
+                    if let Some(rep_action) = nav.poll_repeat_at(Instant::now()) {
+                        app.handle_action(rep_action);
+                        dirty = true;
                     }
                 }
                 if app.pending_game.is_some() || app.should_exit {
@@ -856,40 +1078,113 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_analog_stick_deadzone_and_hysteresis() {
+    fn test_analog_stick_deadzone_debounce_and_hysteresis() {
         let mut stick = AnalogStickState::default();
-        // Inside deadzone: no action
-        assert_eq!(stick.update_axis(SDL_CONTROLLER_AXIS_LEFTY, 5_000), None);
-        assert_eq!(stick.update_axis(SDL_CONTROLLER_AXIS_LEFTY, 17_999), None);
+        let t0 = Instant::now();
 
-        // Push down past threshold -> fires once, holds without double-firing
+        // Inside deadzone: no action
+        assert_eq!(stick.update_axis_at(SDL_CONTROLLER_AXIS_LEFTY, 5_000, t0), None);
+        assert_eq!(stick.update_axis_at(SDL_CONTROLLER_AXIS_LEFTY, 19_999, t0), None);
+
+        // Push up past threshold -> fires once, holds without double-firing (including full i16::MIN!)
         assert_eq!(
-            stick.update_axis(SDL_CONTROLLER_AXIS_LEFTY, 22_000),
-            Some(InputAction::Down)
-        );
-        assert_eq!(stick.update_axis(SDL_CONTROLLER_AXIS_LEFTY, 30_000), None);
-        // Partial release above hysteresis threshold -> still held
-        assert_eq!(stick.update_axis(SDL_CONTROLLER_AXIS_LEFTY, 12_000), None);
-        assert_eq!(stick.update_axis(SDL_CONTROLLER_AXIS_LEFTY, 25_000), None);
-        // Return to neutral -> re-arms
-        assert_eq!(stick.update_axis(SDL_CONTROLLER_AXIS_LEFTY, 4_000), None);
-        assert_eq!(
-            stick.update_axis(SDL_CONTROLLER_AXIS_LEFTY, 20_000),
-            Some(InputAction::Down)
-        );
-        // Direct snap to opposite direction -> fires immediately
-        assert_eq!(
-            stick.update_axis(SDL_CONTROLLER_AXIS_LEFTY, -24_000),
+            stick.update_axis_at(SDL_CONTROLLER_AXIS_LEFTY, -24_000, t0),
             Some(InputAction::Up)
         );
-        // X axis works independently
+        assert_eq!(stick.update_axis_at(SDL_CONTROLLER_AXIS_LEFTY, i16::MIN, t0), None);
+        assert_eq!(stick.held_direction(), Some(InputAction::Up));
+        assert_eq!(stick.update_axis_at(SDL_CONTROLLER_AXIS_LEFTY, -32_767, t0), None);
+        assert_eq!(stick.held_direction(), Some(InputAction::Up));
+        // Partial release above hysteresis threshold -> still held
+        assert_eq!(stick.update_axis_at(SDL_CONTROLLER_AXIS_LEFTY, -12_000, t0), None);
+        assert_eq!(stick.update_axis_at(SDL_CONTROLLER_AXIS_LEFTY, -25_000, t0), None);
+
+        // Release to neutral, then bounce / snap-back within 120ms debounce -> suppressed!
+        let t_rel = t0 + Duration::from_millis(40);
+        assert_eq!(stick.update_axis_at(SDL_CONTROLLER_AXIS_LEFTY, 2_000, t_rel), None);
+        let t_bounce = t_rel + Duration::from_millis(50);
+        assert_eq!(stick.update_axis_at(SDL_CONTROLLER_AXIS_LEFTY, -22_000, t_bounce), None);
+        assert_eq!(stick.update_axis_at(SDL_CONTROLLER_AXIS_LEFTY, 22_000, t_bounce), None);
+
+        // After debounce window (>120ms), pushing again fires cleanly
+        let t_ok = t_rel + Duration::from_millis(130);
         assert_eq!(
-            stick.update_axis(SDL_CONTROLLER_AXIS_LEFTX, -20_000),
+            stick.update_axis_at(SDL_CONTROLLER_AXIS_LEFTY, 22_000, t_ok),
+            Some(InputAction::Down)
+        );
+        // Return Y to neutral, wait debounce, then test X axis
+        let t_y_rel = t_ok + Duration::from_millis(30);
+        assert_eq!(stick.update_axis_at(SDL_CONTROLLER_AXIS_LEFTY, 0, t_y_rel), None);
+        assert_eq!(
+            stick.update_axis_at(SDL_CONTROLLER_AXIS_LEFTX, -22_000, t_y_rel),
+            Some(InputAction::Left)
+        );
+        // Release X and after debounce push right
+        let t_x_rel = t_y_rel + Duration::from_millis(30);
+        assert_eq!(stick.update_axis_at(SDL_CONTROLLER_AXIS_LEFTX, 0, t_x_rel), None);
+        let t_x_right = t_x_rel + Duration::from_millis(130);
+        assert_eq!(
+            stick.update_axis_at(SDL_CONTROLLER_AXIS_LEFTX, 22_000, t_x_right),
+            Some(InputAction::Right)
+        );
+    }
+
+    #[test]
+    fn test_nav_hold_to_repeat_for_dpad_and_analog_stick() {
+        let mut nav = NavInputState::default();
+        let t0 = Instant::now();
+
+        // Hold D-pad Down -> no repeat before 380ms, then repeats every 110ms
+        nav.on_direction_pressed(InputAction::Down, true, t0);
+        assert_eq!(nav.poll_repeat_at(t0 + Duration::from_millis(200)), None);
+        assert_eq!(
+            nav.poll_repeat_at(t0 + Duration::from_millis(380)),
+            Some(InputAction::Down)
+        );
+        assert_eq!(nav.poll_repeat_at(t0 + Duration::from_millis(450)), None);
+        assert_eq!(
+            nav.poll_repeat_at(t0 + Duration::from_millis(490)),
+            Some(InputAction::Down)
+        );
+        // Releasing stops repeat immediately
+        nav.on_button_direction_released(InputAction::Down);
+        assert_eq!(nav.poll_repeat_at(t0 + Duration::from_millis(700)), None);
+
+        // Hold left stick full Up (i16::MIN = -32768) -> emits once on push, then repeats smoothly
+        let t1 = t0 + Duration::from_secs(1);
+        assert_eq!(
+            nav.update_stick_at(SDL_CONTROLLER_AXIS_LEFTY, -26_000, t1),
+            Some(InputAction::Up)
+        );
+        assert_eq!(
+            nav.update_stick_at(SDL_CONTROLLER_AXIS_LEFTY, i16::MIN, t1 + Duration::from_millis(10)),
+            None
+        );
+        assert_eq!(nav.poll_repeat_at(t1 + Duration::from_millis(300)), None);
+        assert_eq!(
+            nav.poll_repeat_at(t1 + Duration::from_millis(380)),
+            Some(InputAction::Up)
+        );
+        assert_eq!(
+            nav.poll_repeat_at(t1 + Duration::from_millis(490)),
+            Some(InputAction::Up)
+        );
+        // Returning stick to neutral stops repeat
+        assert_eq!(
+            nav.update_stick_at(SDL_CONTROLLER_AXIS_LEFTY, 0, t1 + Duration::from_millis(520)),
+            None
+        );
+        assert_eq!(nav.poll_repeat_at(t1 + Duration::from_millis(800)), None);
+
+        // Hold left stick full Left (i16::MIN = -32768) -> also repeats cleanly without wrapping
+        let t2 = t1 + Duration::from_secs(1);
+        assert_eq!(
+            nav.update_stick_at(SDL_CONTROLLER_AXIS_LEFTX, i16::MIN, t2),
             Some(InputAction::Left)
         );
         assert_eq!(
-            stick.update_axis(SDL_CONTROLLER_AXIS_LEFTX, 20_000),
-            Some(InputAction::Right)
+            nav.poll_repeat_at(t2 + Duration::from_millis(380)),
+            Some(InputAction::Left)
         );
     }
 }
