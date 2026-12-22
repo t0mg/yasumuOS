@@ -710,6 +710,22 @@ impl LauncherApp {
         );
     }
 
+    pub(super) fn render_exiting_to_muos_screen(&mut self) {
+        let tr = self.tr();
+        let cx = self.ui.logical_width() * 0.5;
+        let cy = self.ui.logical_height() * 0.5;
+        self.ui.render_splash_screen("yasumuOS");
+        self.ui.draw_text_centered(
+            tr.exiting_to_muos_sub,
+            cx,
+            cy + 108.0,
+            FontKind::SansRegular,
+            19.0,
+            0.02,
+            TEXT_MUTED,
+        );
+    }
+
     pub(super) fn render_lock_screen(&mut self) {
         let tr = self.tr();
         let cx = self.ui.logical_width() * 0.5;
@@ -1563,6 +1579,8 @@ mod tests {
             ui: UiCanvas::new(640, 480),
             should_exit: false,
             exit_to_muos: false,
+            pending_exit_to_muos: false,
+            pending_power_off: false,
             pending_game: None,
             marquee_started_at: Instant::now(),
             input_cooldown_until: None,
@@ -1725,6 +1743,8 @@ mod tests {
                     ui: UiCanvas::new(640, 480),
                     should_exit: false,
                     exit_to_muos: false,
+                    pending_exit_to_muos: false,
+                    pending_power_off: false,
                     pending_game: None,
                     marquee_started_at: Instant::now(),
                     input_cooldown_until: None,

@@ -38,6 +38,7 @@ pub enum UiScreen {
     MainOrLock,
     PowerOffConfirm,
     ShuttingDown,
+    ExitingToMuos,
     PinTumbler {
         digits: [u8; 4],
         cursor: usize,
@@ -64,6 +65,8 @@ pub struct LauncherApp {
     pub ui: UiCanvas,
     pub should_exit: bool,
     pub exit_to_muos: bool,
+    pub pending_exit_to_muos: bool,
+    pub pending_power_off: bool,
     pub pending_game: Option<DiscoveredGame>,
     pub marquee_started_at: Instant,
     pub input_cooldown_until: Option<Instant>,
@@ -100,6 +103,8 @@ impl LauncherApp {
             ui: UiCanvas::new(width, height),
             should_exit: false,
             exit_to_muos: false,
+            pending_exit_to_muos: false,
+            pending_power_off: false,
             pending_game: None,
             marquee_started_at: Instant::now(),
             input_cooldown_until: None,
@@ -117,6 +122,7 @@ impl LauncherApp {
     pub fn apply_status(&mut self, st: DaemonStatus) {
         let was_unlocked = self.status.lock_status == LockStatus::Unlocked;
         if st.exit_to_muos_requested {
+            self.screen = UiScreen::ExitingToMuos;
             self.exit_to_muos = true;
             self.should_exit = true;
         }
@@ -166,8 +172,11 @@ impl LauncherApp {
     }
 
     pub fn request_power_off(&mut self) {
+        // Render the shutdown splash and release SDL2 cleanly before asking the daemon to invoke
+        // muOS's `halt.sh poweroff`, so our UI never fights muOS's powering-off screen on `/dev/fb0`.
         self.screen = UiScreen::ShuttingDown;
-        let _ = send_ipc_request(&self.socket_path, &IpcRequest::RequestPowerOff);
+        self.pending_power_off = true;
+        self.should_exit = true;
     }
 
     pub fn open_parent_flow(&mut self) {
@@ -261,7 +270,7 @@ impl LauncherApp {
                 InputAction::Back => self.screen = UiScreen::MainOrLock,
                 _ => {}
             },
-            UiScreen::ShuttingDown => {}
+            UiScreen::ShuttingDown | UiScreen::ExitingToMuos => {}
             UiScreen::PinTumbler {
                 mut digits,
                 mut cursor,
@@ -373,11 +382,10 @@ impl LauncherApp {
                     }
                 }
                 InputAction::ActionX => {
-                    if let Ok(IpcResponse::Ok { status }) =
-                        send_ipc_request(&self.socket_path, &IpcRequest::RequestExitToMuos)
-                    {
-                        self.status = status;
-                    }
+                    // Show the "Returning to MustardOS..." splash immediately before stopping the
+                    // portal and launching stock muOS so the portal screen never appears frozen.
+                    self.screen = UiScreen::ExitingToMuos;
+                    self.pending_exit_to_muos = true;
                     self.exit_to_muos = true;
                     self.should_exit = true;
                 }
@@ -543,6 +551,9 @@ impl LauncherApp {
             }
             UiScreen::ShuttingDown => {
                 self.render_shutdown_screen();
+            }
+            UiScreen::ExitingToMuos => {
+                self.render_exiting_to_muos_screen();
             }
             UiScreen::PinTumbler {
                 digits,
@@ -1027,7 +1038,23 @@ pub fn run_launcher_with_size(
                 }
             }
 
-            if !app.should_exit && app.pending_game.is_some() {
+            if matches!(app.screen, UiScreen::ShuttingDown | UiScreen::ExitingToMuos) {
+                // Flush the transition splash across all swapchain buffers (including
+                // triple-buffered PowerVR/Mali fbdev) so tearing down SDL2 can never pan
+                // back to a stale PIN or Parent Portal frame.
+                app.render_to_ui();
+                for _ in 0..4 {
+                    canvas.present_rgba(app.ui.rgba_bytes());
+                    unsafe {
+                        SDL_Delay(16);
+                    }
+                }
+                if app.pending_exit_to_muos {
+                    // Tear down the portal / AP while `ExitingToMuos` stays actively presented.
+                    let _ = send_ipc_request(&socket_path, &IpcRequest::RequestExitToMuos);
+                    app.pending_exit_to_muos = false;
+                }
+            } else if !app.should_exit && app.pending_game.is_some() {
                 app.play_launch_transition(&canvas);
             }
         }
@@ -1047,7 +1074,16 @@ pub fn run_launcher_with_size(
         }
     }
 
+    if app.pending_power_off {
+        let _ = fs::write("/tmp/yasumu_poweroff", "1\n");
+        let _ = send_ipc_request(&socket_path, &IpcRequest::RequestPowerOff);
+        return Ok(());
+    }
+
     if app.exit_to_muos {
+        if app.pending_exit_to_muos {
+            let _ = send_ipc_request(&socket_path, &IpcRequest::RequestExitToMuos);
+        }
         let _ = fs::write("/tmp/yasumu_exit_to_muos", "1\n");
         let stock_mux = Path::new("/opt/muos/extra/muxlaunch");
         if stock_mux.is_file() {
@@ -1239,5 +1275,63 @@ mod tests {
             nav.poll_repeat_at(t2 + Duration::from_millis(380)),
             Some(InputAction::Left)
         );
+    }
+
+    #[test]
+    fn test_exit_to_muos_and_power_off_defer_ipc_after_setting_transition_screen() {
+        let mk_app = |screen: UiScreen| LauncherApp {
+            socket_path: PathBuf::from("/tmp/nonexistent-yasumu-test.sock"),
+            status: DaemonStatus {
+                lock_status: LockStatus::Unlocked,
+                quota_enabled: true,
+                bedtime_enabled: false,
+                effective_remaining_seconds: 1800,
+                quota_remaining_seconds: 1800,
+                played_seconds_today: 0,
+                bonus_minutes_today: 0,
+                on_device_bonus_used: false,
+                has_pin: true,
+                pin_lockout_remaining_seconds: 0,
+                portal_active: true,
+                portal_mode: "ap".to_string(),
+                portal_url: "http://192.168.4.1".to_string(),
+                wifi_ssid: "Yasumu".to_string(),
+                wifi_passphrase: "pass".to_string(),
+                home_wifi_ssid: None,
+                language: "fr".to_string(),
+                exit_to_muos_requested: false,
+                battery_percent: 80,
+                battery_charging: false,
+                allowed_games: vec![],
+            },
+            screen,
+            selected_index: 0,
+            box_art_cache: HashMap::new(),
+            ui: UiCanvas::new(640, 480),
+            should_exit: false,
+            exit_to_muos: false,
+            pending_exit_to_muos: false,
+            pending_power_off: false,
+            pending_game: None,
+            marquee_started_at: Instant::now(),
+            input_cooldown_until: None,
+        };
+
+        // Pressing X in ParentPortal immediately switches to ExitingToMuos + exits loop
+        let mut exit_app = mk_app(UiScreen::ParentPortal);
+        exit_app.handle_action(InputAction::ActionX);
+        assert_eq!(exit_app.screen, UiScreen::ExitingToMuos);
+        assert!(exit_app.exit_to_muos);
+        assert!(exit_app.pending_exit_to_muos);
+        assert!(exit_app.should_exit);
+        exit_app.render_to_ui();
+
+        // Confirming PowerOffConfirm immediately switches to ShuttingDown + exits loop
+        let mut power_app = mk_app(UiScreen::PowerOffConfirm);
+        power_app.handle_action(InputAction::Confirm);
+        assert_eq!(power_app.screen, UiScreen::ShuttingDown);
+        assert!(power_app.pending_power_off);
+        assert!(power_app.should_exit);
+        power_app.render_to_ui();
     }
 }

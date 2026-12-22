@@ -71,12 +71,20 @@ launch_stock_muos() {
 }
 
 while true; do
+    if [ -f /tmp/yasumu_poweroff ]; then
+        sleep 60
+        continue
+    fi
     if [ -f /tmp/yasumu_exit_to_muos ]; then
         launch_stock_muos "$@"
     fi
 
     "$YASUMU_BIN" launcher >>"$LAUNCHER_LOG" 2>&1
 
+    if [ -f /tmp/yasumu_poweroff ]; then
+        sleep 60
+        continue
+    fi
     if [ -f /tmp/yasumu_exit_to_muos ]; then
         launch_stock_muos "$@"
     fi
