@@ -109,11 +109,8 @@ fn supports_trigger_speed_hotkeys(system_badge: &str) -> bool {
     )
 }
 
-const MUOS_RETROARCH_LAUNCH_WRAPPER: &str = r#"if [ -f /opt/muos/script/var/retro.sh ]; then
-    . /opt/muos/script/var/retro.sh
-elif [ -f /opt/muos/script/var/func.sh ]; then
-    . /opt/muos/script/var/func.sh
-fi
+const MUOS_RETROARCH_LAUNCH_WRAPPER: &str = r#"[ -f /opt/muos/script/var/func.sh ] && . /opt/muos/script/var/func.sh
+[ -f /opt/muos/script/var/retro.sh ] && . /opt/muos/script/var/retro.sh
 [ -z "${HOME:-}" ] && HOME=/root && export HOME
 mkdir -p "$HOME/.config" 2>/dev/null || true
 if command -v SETUP_SDL_ENVIRONMENT >/dev/null 2>&1; then
@@ -204,32 +201,42 @@ fn build_dynamic_retroarch_cfg(
         dynamic_cfg.push_str(&format!("video_font_path = \"{}\"\n", font_path.display()));
     }
 
-    // Explicitly enforce fullscreen + native panel resolution so high-DPI screens (e.g. 1024x768
-    // TrimUI Brick / Brick Pro, 1280x720 Smart Pro) never render in a bottom-left sub-viewport.
+    // Explicitly enforce fullscreen + native panel resolution + Core Provided aspect ratio
+    // (`aspect_ratio_index = "22"` = ASPECT_RATIO_CORE) so high-DPI & widescreen panels
+    // (e.g. 1280x720 TrimUI Smart Pro, 1024x768 Brick) fill the display properly while
+    // pillar-boxing 4:3/3:2/10:9 classics instead of stretching them to 16:9.
     dynamic_cfg.push_str(&format!(
         "video_fullscreen = \"true\"\n\
          video_fullscreen_x = \"{w}\"\n\
          video_fullscreen_y = \"{h}\"\n\
          video_window_auto_width_max = \"{w}\"\n\
          video_window_auto_height_max = \"{h}\"\n\
-         custom_viewport_width = \"{w}\"\n\
-         custom_viewport_height = \"{h}\"\n",
+         aspect_ratio_index = \"22\"\n",
         w = screen_width,
         h = screen_height
     ));
 
-    // Prefer muOS's unified /run/muos/storage/save/{state,file} symlinks when available
-    // (supports SD2 / union storage across all muOS devices)
+    // Prefer muOS's unified /run/muos/storage/save/{state,file} symlinks and match stock muOS's
+    // per-core save sorting (`<save_dir>/<Core Name>/<ROM>.*`) so save states & SRAM files are
+    // seamlessly shared between yasumuOS and stock muOS RetroArch.
     if Path::new("/run/muos/storage/save/state").is_dir() {
         dynamic_cfg.push_str("savestate_directory = \"/run/muos/storage/save/state\"\n");
     }
     if Path::new("/run/muos/storage/save/file").is_dir() {
         dynamic_cfg.push_str("savefile_directory = \"/run/muos/storage/save/file\"\n");
     }
+    dynamic_cfg.push_str(
+        "sort_savestates_enable = \"true\"\n\
+         sort_savefiles_enable = \"true\"\n\
+         sort_savestates_by_content_enable = \"false\"\n\
+         sort_savefiles_by_content_enable = \"false\"\n\
+         savestates_in_content_dir = \"false\"\n\
+         savefiles_in_content_dir = \"false\"\n",
+    );
 
-    dynamic_cfg.push_str(&input_profile.emit_retroarch_cfg(supports_trigger_speed_hotkeys(
-        system_badge,
-    )));
+    dynamic_cfg.push_str(
+        &input_profile.emit_retroarch_cfg(supports_trigger_speed_hotkeys(system_badge)),
+    );
     dynamic_cfg
 }
 
@@ -298,14 +305,26 @@ pub(super) fn execute_retroarch_game(
         Ok(mut child) => {
             let pid = child.id();
             let _ = send_ipc_request(socket_path, &IpcRequest::NotifyGamePid { pid: Some(pid) });
+            let exit_t = std::time::Instant::now();
             match child.wait() {
-                Ok(status) => eprintln!("[yasumu-launcher] RetroArch exited with {}", status),
+                Ok(status) => eprintln!(
+                    "[yasumu-launcher] RetroArch exited with {} (ran {}ms)",
+                    status,
+                    exit_t.elapsed().as_millis()
+                ),
                 Err(e) => eprintln!("[yasumu-launcher] RetroArch wait error: {}", e),
             }
-            match send_ipc_request(socket_path, &IpcRequest::NotifyGamePid { pid: None }) {
+            let notify_t = std::time::Instant::now();
+            let resp = match send_ipc_request(socket_path, &IpcRequest::NotifyGamePid { pid: None })
+            {
                 Ok(IpcResponse::Ok { status }) | Ok(IpcResponse::Status { status }) => Some(status),
                 _ => None,
-            }
+            };
+            eprintln!(
+                "[yasumu-launcher] post-exit NotifyGamePid took {}ms",
+                notify_t.elapsed().as_millis()
+            );
+            resp
         }
         Err(e) => {
             eprintln!(
@@ -360,14 +379,17 @@ mod tests {
         assert!(cfg_720.contains("video_font_size = \"45.000000\""));
         assert!(cfg_720.contains("video_fullscreen_x = \"1280\""));
         assert!(cfg_720.contains("video_fullscreen_y = \"720\""));
+        assert!(cfg_720.contains("aspect_ratio_index = \"22\""));
+        assert!(!cfg_720.contains("custom_viewport_width"));
 
         let cfg_768 = build_dynamic_retroarch_cfg("SNES", Language::En, None, 1024, 768, &profile);
         assert!(cfg_768.contains("video_font_size = \"48.000000\""));
         assert!(cfg_768.contains("video_fullscreen = \"true\""));
         assert!(cfg_768.contains("video_fullscreen_x = \"1024\""));
         assert!(cfg_768.contains("video_fullscreen_y = \"768\""));
-        assert!(cfg_768.contains("custom_viewport_width = \"1024\""));
-        assert!(cfg_768.contains("custom_viewport_height = \"768\""));
+        assert!(cfg_768.contains("aspect_ratio_index = \"22\""));
+        assert!(cfg_768.contains("sort_savestates_enable = \"true\""));
+        assert!(cfg_768.contains("sort_savefiles_enable = \"true\""));
 
         let cfg_480_snes =
             build_dynamic_retroarch_cfg("SNES", Language::Fr, None, 640, 480, &profile);
