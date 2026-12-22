@@ -122,11 +122,13 @@ impl RetroArchController {
 
     /// Checks whether RetroArch (or a tracked game process) is currently alive.
     pub fn is_retroarch_running(&self) -> bool {
-        if let Some(pid) = *self.tracked_pid.lock().unwrap() {
-            if is_pid_alive(pid) {
-                return true;
-            } else {
-                *self.tracked_pid.lock().unwrap() = None;
+        {
+            let mut tracked = self.tracked_pid.lock().unwrap();
+            if let Some(pid) = *tracked {
+                if is_pid_alive(pid) {
+                    return true;
+                }
+                *tracked = None;
             }
         }
 
@@ -288,6 +290,19 @@ mod tests {
                 "QUIT"
             ]
         );
+    }
+
+    #[test]
+    fn test_is_retroarch_running_clears_exited_pid_without_deadlock() {
+        let mut child = Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        let _ = child.wait();
+
+        let ctrl = RetroArchController::new("127.0.0.1:55355".parse().unwrap(), false);
+        ctrl.set_tracked_pid(Some(pid));
+        // Previously deadlocked under Rust 2021 `if let` temporary MutexGuard lifetime!
+        assert!(!ctrl.is_retroarch_running());
+        assert_eq!(*ctrl.tracked_pid.lock().unwrap(), None);
     }
 
     #[test]
