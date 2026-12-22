@@ -50,10 +50,16 @@ fi
 if [ -f "${ROOT_DIR}/assets/fonts/CJK-Fallback.ttf" ]; then
     cp -f "${ROOT_DIR}/assets/fonts/CJK-Fallback.ttf" "${APP_BIN}/cjk-fallback.ttf"
 fi
-if [ -f "${ROOT_DIR}/assets/app-icon.png" ]; then
+if [ -f "${ROOT_DIR}/assets/app-icon.svg" ] || [ -f "${ROOT_DIR}/assets/app-icon.png" ]; then
     mkdir -p "${APP_DIR}/glyph"
-    cp -f "${ROOT_DIR}/assets/app-icon.png" "${APP_DIR}/glyph/yasumuos.png"
-    cp -f "${ROOT_DIR}/assets/app-icon.png" "${APP_DIR}/glyph/yasumuOS.png"
+    if [ -f "${ROOT_DIR}/assets/app-icon.svg" ]; then
+        cp -f "${ROOT_DIR}/assets/app-icon.svg" "${APP_DIR}/glyph/yasumuos.svg"
+        cp -f "${ROOT_DIR}/assets/app-icon.svg" "${APP_DIR}/glyph/yasumuOS.svg"
+    fi
+    if [ -f "${ROOT_DIR}/assets/app-icon.png" ]; then
+        cp -f "${ROOT_DIR}/assets/app-icon.png" "${APP_DIR}/glyph/yasumuos.png"
+        cp -f "${ROOT_DIR}/assets/app-icon.png" "${APP_DIR}/glyph/yasumuOS.png"
+    fi
 fi
 
 # muOS Application entry point: installs/upgrades yasumuOS atomically and reboots into it
