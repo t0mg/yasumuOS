@@ -491,6 +491,44 @@ impl LauncherApp {
         }
     }
 
+    /// Plays a smooth ~300 ms fade-in from pure black when returning from RetroArch.
+    /// Presents two pure-black frames first so EGL/PowerVR swapchains flush to black before
+    /// timing the fade-in curve.
+    fn play_return_from_game_transition(&mut self, canvas: &SdlCanvas) {
+        self.render_to_ui();
+        let target_rgba = self.ui.rgba_bytes().to_vec();
+
+        self.ui.clear_black();
+        for _ in 0..2 {
+            let mut ev = SDL_Event { bytes: [0u8; 64] };
+            while unsafe { SDL_PollEvent(&mut ev) } != 0 {}
+            canvas.present_rgba(self.ui.rgba_bytes());
+            unsafe {
+                SDL_Delay(16);
+            }
+        }
+
+        let fade_dur = Duration::from_millis(300);
+        let fade_started = Instant::now();
+        loop {
+            let mut ev = SDL_Event { bytes: [0u8; 64] };
+            while unsafe { SDL_PollEvent(&mut ev) } != 0 {}
+
+            let t = (fade_started.elapsed().as_secs_f32() / fade_dur.as_secs_f32()).min(1.0);
+            // Smoothstep ease-in-out: stays dark long enough to read cleanly as a fade from black
+            let ease = t * t * (3.0 - 2.0 * t);
+            self.ui.blit_darkened_rgba(&target_rgba, ease);
+            canvas.present_rgba(self.ui.rgba_bytes());
+
+            if t >= 1.0 {
+                break;
+            }
+            unsafe {
+                SDL_Delay(16);
+            }
+        }
+    }
+
     pub fn render_to_ui(&mut self) {
         match self.screen.clone() {
             UiScreen::MainOrLock => {
@@ -922,13 +960,27 @@ pub fn run_launcher_with_size(
         return Ok(());
     }
 
+    let mut returning_from_game = false;
+
     while !app.should_exit {
         // Scope `canvas` so SDL2 releases DRM/KMS & Mali framebuffer before spawning RetroArch
         {
+            let sdl_t = Instant::now();
             let canvas = SdlCanvas::new("yasumuOS Launcher", screen_w as i32, screen_h as i32)?;
+            if returning_from_game {
+                eprintln!(
+                    "[yasumu-launcher] post-exit SdlCanvas::new took {}ms",
+                    sdl_t.elapsed().as_millis()
+                );
+            }
             let mut nav = NavInputState::default();
             let mut frame_counter = 0u32;
             let mut dirty = true;
+            if returning_from_game {
+                app.play_return_from_game_transition(&canvas);
+                returning_from_game = false;
+                dirty = false;
+            }
             while !app.should_exit && app.pending_game.is_none() {
                 let cooling_down = app
                     .input_cooldown_until
@@ -988,6 +1040,7 @@ pub fn run_launcher_with_size(
             } else {
                 app.refresh_status();
             }
+            returning_from_game = true;
             if app.status.lock_status != LockStatus::Unlocked {
                 app.input_cooldown_until = Some(Instant::now() + Duration::from_secs(2));
             }

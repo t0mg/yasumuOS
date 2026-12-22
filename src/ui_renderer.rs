@@ -206,6 +206,11 @@ impl UiCanvas {
         self.pixmap.data()
     }
 
+    /// Fills the entire canvas with pure opaque black `#000000`.
+    pub fn clear_black(&mut self) {
+        self.pixmap.fill(Color::from_rgba8(0, 0, 0, 255));
+    }
+
     /// Blits a pre-rendered RGBA backdrop (matching canvas dimensions) scaled by `gain` (`0.0..=1.0`)
     /// toward pure black while keeping alpha opaque. Enables smooth 60 FPS fade-outs without
     /// re-rasterizing radial gradients or unselected text.
