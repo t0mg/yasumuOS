@@ -107,6 +107,15 @@ impl Default for RetroArchController {
     }
 }
 
+/// Lifecycle state of the tracked RetroArch process on Linux.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetroArchProcessState {
+    NotRunning,
+    Active,
+    /// Process is alive but stopped (`SIGSTOP` / `T` state, e.g., muOS `mususpend --quiesce`).
+    Suspended,
+}
+
 impl RetroArchController {
     pub fn new(udp_target: SocketAddr, scan_proc: bool) -> Self {
         Self {
@@ -120,22 +129,38 @@ impl RetroArchController {
         *self.tracked_pid.lock().unwrap() = pid;
     }
 
-    /// Checks whether RetroArch (or a tracked game process) is currently alive.
-    pub fn is_retroarch_running(&self) -> bool {
+    /// Returns whether RetroArch is actively running, stopped via `SIGSTOP` (sleep), or not running.
+    pub fn process_state(&self) -> RetroArchProcessState {
         {
             let mut tracked = self.tracked_pid.lock().unwrap();
             if let Some(pid) = *tracked {
-                if is_pid_alive(pid) {
-                    return true;
+                let state = pid_process_state(pid);
+                if state != RetroArchProcessState::NotRunning {
+                    return state;
                 }
                 *tracked = None;
             }
         }
 
         if self.scan_proc {
-            return !find_retroarch_pids().is_empty();
+            let mut saw_suspended = false;
+            for pid in find_retroarch_pids() {
+                match pid_process_state(pid) {
+                    RetroArchProcessState::Active => return RetroArchProcessState::Active,
+                    RetroArchProcessState::Suspended => saw_suspended = true,
+                    RetroArchProcessState::NotRunning => {}
+                }
+            }
+            if saw_suspended {
+                return RetroArchProcessState::Suspended;
+            }
         }
-        false
+        RetroArchProcessState::NotRunning
+    }
+
+    /// Checks whether RetroArch (or a tracked game process) is currently alive (active or suspended).
+    pub fn is_retroarch_running(&self) -> bool {
+        self.process_state() != RetroArchProcessState::NotRunning
     }
 
     /// Sends raw command text over UDP to RetroArch (`127.0.0.1:55355`).
@@ -180,24 +205,36 @@ impl RetroArchController {
     }
 }
 
-fn is_pid_alive(pid: u32) -> bool {
+/// Extracts the single-character Linux process state from `/proc/<pid>/stat` content.
+pub(crate) fn parse_proc_stat_state(stat: &str) -> Option<char> {
+    let rparen = stat.rfind(')')?;
+    stat[rparen + 1..].trim_start().chars().next()
+}
+
+fn pid_process_state(pid: u32) -> RetroArchProcessState {
     if pid == 0 {
-        return false;
+        return RetroArchProcessState::NotRunning;
     }
     let proc_path = format!("/proc/{}", pid);
     if !Path::new(&proc_path).exists() {
-        return false;
+        return RetroArchProcessState::NotRunning;
     }
-    // Check that it's not a zombie ('Z')
     if let Ok(stat) = fs::read_to_string(format!("/proc/{}/stat", pid)) {
-        if let Some(rparen) = stat.rfind(')') {
-            let after = stat[rparen + 1..].trim_start();
-            if after.starts_with('Z') {
-                return false;
-            }
+        match parse_proc_stat_state(&stat) {
+            Some('Z' | 'X' | 'x') => return RetroArchProcessState::NotRunning,
+            Some('T' | 't') => return RetroArchProcessState::Suspended,
+            _ => {}
         }
     }
-    unsafe { libc::kill(pid as i32, 0) == 0 }
+    if unsafe { libc::kill(pid as i32, 0) == 0 } {
+        RetroArchProcessState::Active
+    } else {
+        RetroArchProcessState::NotRunning
+    }
+}
+
+fn is_pid_alive(pid: u32) -> bool {
+    pid_process_state(pid) != RetroArchProcessState::NotRunning
 }
 
 /// Scans `/proc/*/comm` on Linux for any running `retroarch` process.
@@ -303,6 +340,57 @@ mod tests {
         // Previously deadlocked under Rust 2021 `if let` temporary MutexGuard lifetime!
         assert!(!ctrl.is_retroarch_running());
         assert_eq!(*ctrl.tracked_pid.lock().unwrap(), None);
+    }
+
+    #[test]
+    fn test_process_state_detects_sigstop_suspended_and_zombie() {
+        assert_eq!(parse_proc_stat_state("1234 (retroarch) R 1 2 3"), Some('R'));
+        assert_eq!(parse_proc_stat_state("1234 (retroarch) T 1 2 3"), Some('T'));
+        assert_eq!(
+            parse_proc_stat_state("1234 (foo (bar) baz) Z 1 2 3"),
+            Some('Z')
+        );
+
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = child.id();
+        let ctrl = RetroArchController::new("127.0.0.1:55355".parse().unwrap(), false);
+        ctrl.set_tracked_pid(Some(pid));
+
+        assert_eq!(ctrl.process_state(), RetroArchProcessState::Active);
+        assert!(ctrl.is_retroarch_running());
+
+        // Simulate muOS `mususpend --quiesce retroarch` sending SIGSTOP
+        unsafe {
+            libc::kill(pid as i32, libc::SIGSTOP);
+        }
+        let mut saw_suspended = false;
+        for _ in 0..40 {
+            if ctrl.process_state() == RetroArchProcessState::Suspended {
+                saw_suspended = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(saw_suspended, "SIGSTOPped child must report Suspended");
+        assert!(ctrl.is_retroarch_running());
+
+        // Resume with SIGCONT -> Active again
+        unsafe {
+            libc::kill(pid as i32, libc::SIGCONT);
+        }
+        let mut saw_active = false;
+        for _ in 0..40 {
+            if ctrl.process_state() == RetroArchProcessState::Active {
+                saw_active = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(saw_active, "SIGCONTed child must report Active");
+
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(ctrl.process_state(), RetroArchProcessState::NotRunning);
     }
 
     #[test]

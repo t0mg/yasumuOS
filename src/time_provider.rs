@@ -86,6 +86,12 @@ impl TimeProvider {
         }
     }
 
+    /// Returns true when running with a mocked wall clock or non-1x monotonic speed (tests / dev mode).
+    pub fn is_mock(&self) -> bool {
+        let st = self.inner.lock().unwrap();
+        st.mock_wall_base_sec.is_some() || (st.mock_monotonic_speed - 1.0).abs() > f64::EPSILON
+    }
+
     /// Returns monotonic seconds (pauses during system suspend on Linux via `CLOCK_MONOTONIC`).
     pub fn monotonic_secs(&self) -> u64 {
         let st = self.inner.lock().unwrap();

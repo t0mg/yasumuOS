@@ -1,6 +1,8 @@
 use crate::ipc::{read_battery_status, DaemonStatus, IpcRequest, IpcResponse};
 use crate::portal::{PortalHandle, SharedCtx, SharedDaemonContext};
-use crate::retroarch::{play_warning_chime_async, ChimeKind, RetroArchController};
+use crate::retroarch::{
+    play_warning_chime_async, ChimeKind, RetroArchController, RetroArchProcessState,
+};
 use crate::roms::scan_roms;
 use crate::state::{LockStatus, StateStore};
 use crate::time_provider::TimeProvider;
@@ -10,7 +12,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::SocketAddr;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
@@ -225,6 +227,58 @@ pub struct DaemonConfig {
     pub start_portal_on_boot: bool,
 }
 
+/// Maximum `CLOCK_MONOTONIC` jump accepted as active gameplay on a single 2-second watchdog tick
+/// in production. On Allwinner H700 (e.g. RG35XXSP, Linux 4.9) muOS `freeze` (`s2idle`) suspend
+/// freezes userspace tasks while `CLOCK_MONOTONIC` keeps advancing, producing a huge single-tick
+/// delta upon wake; any jump above this threshold is treated as a suspend/resume gap (0s charged).
+const MAX_ACTIVE_TICK_DELTA_SECS: u64 = 6;
+
+pub(crate) fn parse_fb_blank_is_blanked(raw: &str) -> bool {
+    raw.trim()
+        .parse::<i32>()
+        .map(|v| v != 0)
+        .unwrap_or(false)
+}
+
+/// Detects whether muOS has blanked the display for sleep (`suspend.sh` `DISPLAY_OFF` / `bright.sh`).
+fn is_muos_display_blanked() -> bool {
+    if Path::new("/tmp/mux_blank").exists() {
+        return true;
+    }
+    if let Ok(raw) = fs::read_to_string("/tmp/fb_blank") {
+        if parse_fb_blank_is_blanked(&raw) {
+            return true;
+        }
+    }
+    if let Ok(raw) = fs::read_to_string("/sys/class/graphics/fb0/blank") {
+        if parse_fb_blank_is_blanked(&raw) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Computes how many monotonic seconds should be charged as active gameplay on a watchdog tick.
+/// Returns `0` when RetroArch is not active (`NotRunning` or `SIGSTOP`-`Suspended`), when the
+/// handheld display is blanked for sleep, or when a single real-clock tick jumped across a
+/// kernel `freeze`/`s2idle` suspend interval.
+pub(crate) fn compute_active_play_delta(
+    delta_mono: u64,
+    proc_state: RetroArchProcessState,
+    display_blanked: bool,
+    max_active_tick_delta: Option<u64>,
+) -> u64 {
+    if proc_state != RetroArchProcessState::Active || display_blanked || delta_mono == 0 {
+        return 0;
+    }
+    if let Some(max_delta) = max_active_tick_delta {
+        if delta_mono > max_delta {
+            return 0;
+        }
+    }
+    delta_mono
+}
+
 pub struct DaemonRuntime {
     pub ctx: SharedCtx,
     pub retroarch: RetroArchController,
@@ -234,6 +288,7 @@ pub struct DaemonRuntime {
     pub last_tick_monotonic: Arc<Mutex<u64>>,
     pub last_flush_monotonic: Arc<Mutex<u64>>,
     pub was_retroarch_running: Arc<Mutex<bool>>,
+    pub was_sleeping: Arc<Mutex<bool>>,
     pub active_game_id: Arc<Mutex<Option<String>>>,
 }
 
@@ -273,28 +328,63 @@ impl DaemonRuntime {
             last_tick_monotonic: Arc::new(Mutex::new(mono_now)),
             last_flush_monotonic: Arc::new(Mutex::new(mono_now)),
             was_retroarch_running: Arc::new(Mutex::new(false)),
+            was_sleeping: Arc::new(Mutex::new(false)),
             active_game_id: Arc::new(Mutex::new(None)),
         })
     }
 
     /// Runs a single watchdog tick:
-    /// - Measures monotonic elapsed seconds if RetroArch is active
+    /// - Measures monotonic elapsed seconds if RetroArch is actively playing (pausing during sleep)
     /// - Evaluates quota & bedtime
     /// - Sends 5m / 1m UDP `SHOW_MSG` warnings or `QUIT` when time is up
-    /// - Flushes `usage.json` every 60s or on game exit
+    /// - Flushes `usage.json` every 60s, on sleep entry, or on game exit
     /// - Auto-closes Parent Portal after 300s of inactivity
     pub fn tick(&self) {
-        let is_running = self.retroarch.is_retroarch_running();
-        let mut was_running = self.was_retroarch_running.lock().unwrap();
+        let proc_state = self.retroarch.process_state();
+        let is_running = proc_state != RetroArchProcessState::NotRunning;
+        let display_blanked = !self.dev_mode && is_muos_display_blanked();
+        let is_sleeping = proc_state == RetroArchProcessState::Suspended || display_blanked;
+        let is_actively_playing = proc_state == RetroArchProcessState::Active && !display_blanked;
 
-        let (mono_now, wall_now) = {
+        let mut was_running = self.was_retroarch_running.lock().unwrap();
+        let mut was_sleeping = self.was_sleeping.lock().unwrap();
+
+        let (mono_now, wall_now, is_mock_time) = {
             let guard = self.ctx.lock().unwrap();
-            (guard.time.monotonic_secs(), guard.time.wall_clock_secs())
+            (
+                guard.time.monotonic_secs(),
+                guard.time.wall_clock_secs(),
+                guard.time.is_mock(),
+            )
         };
 
         let mut last_tick = self.last_tick_monotonic.lock().unwrap();
         let delta_mono = mono_now.saturating_sub(*last_tick);
         *last_tick = mono_now;
+
+        let max_active_tick_delta = if !self.dev_mode && !is_mock_time {
+            Some(MAX_ACTIVE_TICK_DELTA_SECS)
+        } else {
+            None
+        };
+        let play_delta = compute_active_play_delta(
+            delta_mono,
+            proc_state,
+            display_blanked,
+            max_active_tick_delta,
+        );
+        let suspend_jump = max_active_tick_delta
+            .map(|max_d| delta_mono > max_d)
+            .unwrap_or(false);
+        let entered_sleep = is_running && !*was_sleeping && is_sleeping;
+        if is_running && (entered_sleep || (suspend_jump && delta_mono > 0)) {
+            eprintln!(
+                "[yasumu-daemon] sleep/suspend detected (delta_mono={}s proc={:?} blanked={}); skipping playtime charge",
+                delta_mono, proc_state, display_blanked
+            );
+        } else if is_running && *was_sleeping && !is_sleeping {
+            eprintln!("[yasumu-daemon] woke from sleep; resuming playtime counter");
+        }
 
         let portal_active = self.portal.lock().unwrap().is_some();
         let mut should_quit_retroarch = false;
@@ -305,16 +395,16 @@ impl DaemonRuntime {
             let mut guard = self.ctx.lock().unwrap();
             let local = guard.time.local_now(&guard.store.config.timezone);
 
-            if is_running && delta_mono > 0 {
-                guard.store.record_play_seconds(delta_mono, &local);
+            if play_delta > 0 {
+                guard.store.record_play_seconds(play_delta, &local);
                 if let Some(ref gid) = *self.active_game_id.lock().unwrap() {
-                    guard.store.record_game_seconds(gid, delta_mono);
+                    guard.store.record_game_seconds(gid, play_delta);
                 }
             }
 
-            let eval = guard.store.evaluate(&local, is_running);
+            let eval = guard.store.evaluate(&local, is_actively_playing);
 
-            if is_running {
+            if is_actively_playing {
                 let lang = crate::i18n::Language::from_code(&guard.store.config.language);
                 let tr = crate::i18n::strings(lang);
                 if eval.lock_status != LockStatus::Unlocked || eval.effective_remaining_seconds == 0
@@ -331,8 +421,9 @@ impl DaemonRuntime {
             let transitioned_off = *was_running && !is_running;
             let periodic_due = mono_now.saturating_sub(*last_flush) >= 60;
 
-            if (is_running && periodic_due)
+            if (is_actively_playing && periodic_due)
                 || transitioned_off
+                || entered_sleep
                 || should_quit_retroarch
                 || msg_to_send.is_some()
             {
@@ -350,6 +441,7 @@ impl DaemonRuntime {
         }
 
         *was_running = is_running;
+        *was_sleeping = is_running && is_sleeping;
 
         if let Some((msg, chime)) = msg_to_send {
             let _ = self.retroarch.show_message(msg);
@@ -981,5 +1073,61 @@ mod tests {
                 w
             );
         }
+    }
+
+    #[test]
+    fn test_sleep_pause_and_suspend_jump_never_deplete_playtime() {
+        // Display blank parsing (`/tmp/fb_blank`, `/sys/class/graphics/fb0/blank`)
+        assert!(parse_fb_blank_is_blanked("4\n"));
+        assert!(parse_fb_blank_is_blanked("1"));
+        assert!(!parse_fb_blank_is_blanked("0\n"));
+        assert!(!parse_fb_blank_is_blanked(""));
+        assert!(!parse_fb_blank_is_blanked("invalid"));
+
+        // Normal active 2-second watchdog tick charges 2s
+        assert_eq!(
+            compute_active_play_delta(
+                2,
+                RetroArchProcessState::Active,
+                false,
+                Some(MAX_ACTIVE_TICK_DELTA_SECS),
+            ),
+            2
+        );
+        // Userspace sleep: RetroArch SIGSTOPped (Suspended) -> 0s charged
+        assert_eq!(
+            compute_active_play_delta(
+                2,
+                RetroArchProcessState::Suspended,
+                false,
+                Some(MAX_ACTIVE_TICK_DELTA_SECS),
+            ),
+            0
+        );
+        // Display blanked (`DISPLAY_OFF` / `/tmp/mux_blank` / `fb0/blank=4`) -> 0s charged
+        assert_eq!(
+            compute_active_play_delta(
+                2,
+                RetroArchProcessState::Active,
+                true,
+                Some(MAX_ACTIVE_TICK_DELTA_SECS),
+            ),
+            0
+        );
+        // Kernel `freeze`/`s2idle` suspend jump (e.g. RG35XXSP lid closed 10 min) -> 0s charged
+        assert_eq!(
+            compute_active_play_delta(
+                600,
+                RetroArchProcessState::Active,
+                false,
+                Some(MAX_ACTIVE_TICK_DELTA_SECS),
+            ),
+            0
+        );
+        // Mock/accelerated test clock (no tick clamp) still allows deterministic time jumps
+        assert_eq!(
+            compute_active_play_delta(300, RetroArchProcessState::Active, false, None),
+            300
+        );
     }
 }
