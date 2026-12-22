@@ -117,6 +117,17 @@ impl DeviceInputProfile {
     /// Always explicitly nulls the alternate suffix (`_btn` vs `_axis`) so no stale binding
     /// from `retroarch-override.cfg` or stock `retroarch.cfg` can collide.
     pub fn emit_retroarch_cfg(&self, enable_trigger_speed_hotkeys: bool) -> String {
+        self.emit_retroarch_cfg_with_menu_mode(enable_trigger_speed_hotkeys, false)
+    }
+
+    /// Same as `emit_retroarch_cfg`, optionally delegating double-tap MENU exit to the daemon
+    /// (emitting `input_exit_emulator_btn = "nul"` and `quit_press_twice = "false"` once with zero
+    /// duplicate keys so RetroArch never pushes its built-in quit prompt over our OSD).
+    pub fn emit_retroarch_cfg_with_menu_mode(
+        &self,
+        enable_trigger_speed_hotkeys: bool,
+        daemon_handles_menu_exit: bool,
+    ) -> String {
         let mut out = String::new();
         out.push_str(&format!("# yasumuOS resolved input profile: {}\n", self.source));
         out.push_str(&format!("input_driver = \"{}\"\n", self.input_driver));
@@ -192,9 +203,23 @@ impl DeviceInputProfile {
             emit_bind_pair(&mut out, "input_rewind_btn", "input_rewind_axis", None);
         }
 
-        // Clean exit binding: prefer double-tap MENU (preserves MENU + VOL+/- brightness),
-        // falling back to RetroArch's Start+Select quit combo (4) if the handheld has no MENU key.
-        if let Some(ref menu_bind) = self.menu {
+        // Clean exit binding:
+        // - If the daemon watches evdev MENU (`daemon_handles_menu_exit`), unbind RetroArch's
+        //   exit key cleanly (single definition, no duplicate keys) so tap #1 shows remaining time
+        //   via UDP `SHOW_MSG` and tap #2 exits cleanly via UDP `QUIT`.
+        // - Otherwise prefer RetroArch's native double-tap MENU (preserving MENU + VOL+/- brightness),
+        //   falling back to Start+Select (4) if the handheld has no MENU key.
+        if daemon_handles_menu_exit && self.menu.is_some() {
+            out.push_str("input_exit_emulator = \"nul\"\n");
+            emit_bind_pair(
+                &mut out,
+                "input_exit_emulator_btn",
+                "input_exit_emulator_axis",
+                None,
+            );
+            out.push_str("quit_press_twice = \"false\"\n");
+            out.push_str("input_quit_gamepad_combo = \"0\"\n");
+        } else if let Some(ref menu_bind) = self.menu {
             emit_bind_pair(
                 &mut out,
                 "input_exit_emulator_btn",

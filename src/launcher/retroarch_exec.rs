@@ -183,6 +183,7 @@ fn build_dynamic_retroarch_cfg(
     screen_width: u32,
     screen_height: u32,
     input_profile: &DeviceInputProfile,
+    daemon_handles_menu_exit: bool,
 ) -> String {
     // 27px on narrower 10:9 GB/GBC viewports, 30px on full-width systems (GBA, SNES, NES, MD, PS1, etc.)
     // so localized RetroArch OSD messages (e.g. French "Appuyez à nouveau pour quitter") fit comfortably.
@@ -234,9 +235,10 @@ fn build_dynamic_retroarch_cfg(
          savefiles_in_content_dir = \"false\"\n",
     );
 
-    dynamic_cfg.push_str(
-        &input_profile.emit_retroarch_cfg(supports_trigger_speed_hotkeys(system_badge)),
-    );
+    dynamic_cfg.push_str(&input_profile.emit_retroarch_cfg_with_menu_mode(
+        supports_trigger_speed_hotkeys(system_badge),
+        daemon_handles_menu_exit,
+    ));
     dynamic_cfg
 }
 
@@ -260,12 +262,15 @@ pub(super) fn execute_retroarch_game(
             joy.index, joy.name, joy.vendor_id, joy.product_id
         );
     }
+    let daemon_handles_menu_exit =
+        input_profile.menu.is_some() && crate::daemon::evdev_menu_button_available();
     eprintln!(
-        "[yasumu-launcher] RetroArch input profile: source={} driver={}/{} menu={:?} l2={:?} r2={:?}",
+        "[yasumu-launcher] RetroArch input profile: source={} driver={}/{} menu={:?} daemon_menu={} l2={:?} r2={:?}",
         input_profile.source,
         input_profile.input_driver,
         input_profile.joypad_driver,
         input_profile.menu,
+        daemon_handles_menu_exit,
         input_profile.l2,
         input_profile.r2
     );
@@ -283,6 +288,7 @@ pub(super) fn execute_retroarch_game(
         screen_width,
         screen_height,
         &input_profile,
+        daemon_handles_menu_exit,
     );
     let _ = fs::write(lang_cfg_path, dynamic_cfg);
 
@@ -344,7 +350,7 @@ mod tests {
     fn test_dynamic_retroarch_cfg_enables_l2_r2_speed_hotkeys_for_classic_systems() {
         let profile = DeviceInputProfile::muos_keys_h700();
         for sys in ["GB", "GBC", "GBA", "NES", "SNES", "MD", "SEGA", "PCE", "PICO8"] {
-            let cfg = build_dynamic_retroarch_cfg(sys, Language::En, None, 640, 480, &profile);
+            let cfg = build_dynamic_retroarch_cfg(sys, Language::En, None, 640, 480, &profile, false);
             assert!(cfg.contains("input_hold_fast_forward_btn = \"7\""), "{}", sys);
             assert!(cfg.contains("input_rewind_btn = \"6\""), "{}", sys);
             assert!(cfg.contains("rewind_enable = \"true\""), "{}", sys);
@@ -357,7 +363,7 @@ mod tests {
     fn test_dynamic_retroarch_cfg_preserves_l2_r2_for_ps1_n64_nds() {
         let profile = DeviceInputProfile::muos_keys_h700();
         for sys in ["PS1", "N64", "NDS", "RETRO"] {
-            let cfg = build_dynamic_retroarch_cfg(sys, Language::En, None, 640, 480, &profile);
+            let cfg = build_dynamic_retroarch_cfg(sys, Language::En, None, 640, 480, &profile, false);
             assert!(cfg.contains("input_hold_fast_forward_btn = \"nul\""), "{}", sys);
             assert!(cfg.contains("input_rewind_btn = \"nul\""), "{}", sys);
             assert!(cfg.contains("input_player1_l2_btn = \"6\""), "{}", sys);
@@ -369,20 +375,28 @@ mod tests {
     #[test]
     fn test_dynamic_retroarch_cfg_scales_osd_font_and_fullscreen_with_resolution() {
         let profile = DeviceInputProfile::muos_keys_h700();
-        let cfg_480 = build_dynamic_retroarch_cfg("GBA", Language::En, None, 640, 480, &profile);
+        let cfg_480 =
+            build_dynamic_retroarch_cfg("GBA", Language::En, None, 640, 480, &profile, false);
         assert!(cfg_480.contains("video_font_size = \"30.000000\""));
         assert!(cfg_480.contains("video_fullscreen = \"true\""));
         assert!(cfg_480.contains("video_fullscreen_x = \"640\""));
         assert!(cfg_480.contains("video_fullscreen_y = \"480\""));
 
-        let cfg_720 = build_dynamic_retroarch_cfg("GBA", Language::En, None, 1280, 720, &profile);
+        let cfg_720 =
+            build_dynamic_retroarch_cfg("GBA", Language::En, None, 1280, 720, &profile, true);
         assert!(cfg_720.contains("video_font_size = \"45.000000\""));
         assert!(cfg_720.contains("video_fullscreen_x = \"1280\""));
         assert!(cfg_720.contains("video_fullscreen_y = \"720\""));
         assert!(cfg_720.contains("aspect_ratio_index = \"22\""));
         assert!(!cfg_720.contains("custom_viewport_width"));
+        assert!(cfg_720.contains("input_exit_emulator_btn = \"nul\""));
+        assert!(cfg_720.contains("quit_press_twice = \"false\""));
+        // Verify zero duplicate keys so RetroArch's first-match-wins parser never sees old values
+        assert_eq!(cfg_720.matches("input_exit_emulator_btn =").count(), 1);
+        assert_eq!(cfg_720.matches("quit_press_twice =").count(), 1);
 
-        let cfg_768 = build_dynamic_retroarch_cfg("SNES", Language::En, None, 1024, 768, &profile);
+        let cfg_768 =
+            build_dynamic_retroarch_cfg("SNES", Language::En, None, 1024, 768, &profile, false);
         assert!(cfg_768.contains("video_font_size = \"48.000000\""));
         assert!(cfg_768.contains("video_fullscreen = \"true\""));
         assert!(cfg_768.contains("video_fullscreen_x = \"1024\""));
@@ -392,10 +406,11 @@ mod tests {
         assert!(cfg_768.contains("sort_savefiles_enable = \"true\""));
 
         let cfg_480_snes =
-            build_dynamic_retroarch_cfg("SNES", Language::Fr, None, 640, 480, &profile);
+            build_dynamic_retroarch_cfg("SNES", Language::Fr, None, 640, 480, &profile, false);
         assert!(cfg_480_snes.contains("video_font_size = \"30.000000\""));
 
-        let cfg_1080 = build_dynamic_retroarch_cfg("GBA", Language::En, None, 1920, 1080, &profile);
+        let cfg_1080 =
+            build_dynamic_retroarch_cfg("GBA", Language::En, None, 1920, 1080, &profile, false);
         assert!(cfg_1080.contains("video_font_size = \"67.500000\""));
     }
 

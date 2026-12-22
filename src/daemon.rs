@@ -6,8 +6,9 @@ use crate::state::{LockStatus, StateStore};
 use crate::time_provider::TimeProvider;
 use anyhow::{Context, Result};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::SocketAddr;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::{
@@ -15,7 +16,202 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const EV_KEY: u16 = 0x01;
+const KEY_MENU: u16 = 139;
+const KEY_HOMEPAGE: u16 = 172;
+const BTN_MODE: u16 = 316;
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+struct LinuxInputEvent {
+    tv_sec: libc::c_long,
+    tv_usec: libc::c_long,
+    type_: u16,
+    code: u16,
+    value: i32,
+}
+
+fn parse_evdev_menu_press(bytes: &[u8]) -> bool {
+    let ev_size = std::mem::size_of::<LinuxInputEvent>();
+    if ev_size == 0 || bytes.len() < ev_size {
+        return false;
+    }
+    for chunk in bytes.chunks_exact(ev_size) {
+        let ev = unsafe { std::ptr::read_unaligned(chunk.as_ptr() as *const LinuxInputEvent) };
+        if ev.type_ == EV_KEY
+            && ev.value == 1
+            && matches!(ev.code, BTN_MODE | KEY_MENU | KEY_HOMEPAGE)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_candidate_gamepad_evdev(name: &str, preferred_sdl_name: Option<&str>) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    if lower.contains("muos-input-source")
+        || lower.contains("axp2202")
+        || lower.contains("power")
+        || lower.contains("lid")
+        || lower.contains("headset")
+        || lower.contains("hdmi")
+        || lower.contains("sunxi-ir")
+    {
+        return false;
+    }
+    if let Some(pref) = preferred_sdl_name {
+        if lower == pref.trim().to_ascii_lowercase() {
+            return true;
+        }
+    }
+    lower.contains("muos-keys")
+        || lower.contains("trimui")
+        || lower.contains("gamepad")
+        || lower.contains("controller")
+        || lower.contains("joystick")
+        || lower.contains("keys")
+}
+
+fn parse_sysfs_key_cap_has_code(cap_hex: &str, code: u16) -> bool {
+    let words: Vec<&str> = cap_hex.split_whitespace().collect();
+    let word_bits = usize::BITS as usize;
+    let word_idx = (code as usize) / word_bits;
+    let bit_idx = (code as usize) % word_bits;
+    if word_idx >= words.len() {
+        return false;
+    }
+    let hex_word = words[words.len() - 1 - word_idx];
+    usize::from_str_radix(hex_word, 16)
+        .map(|w| (w & (1usize << bit_idx)) != 0)
+        .unwrap_or(false)
+}
+
+fn candidate_gamepad_evdev_paths() -> Vec<(String, PathBuf)> {
+    let preferred_sdl_name = fs::read_to_string("/opt/muos/device/config/sdl/name")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let mut matched: Vec<(bool, String, PathBuf)> = Vec::new();
+    let Ok(entries) = fs::read_dir("/sys/class/input") else {
+        return Vec::new();
+    };
+    for entry in entries.flatten() {
+        let fname = entry.file_name().to_string_lossy().into_owned();
+        if !fname.starts_with("event") {
+            continue;
+        }
+        let name_path = entry.path().join("device/name");
+        let Ok(raw_name) = fs::read_to_string(&name_path) else {
+            continue;
+        };
+        let name = raw_name.trim().to_string();
+        if !is_candidate_gamepad_evdev(&name, preferred_sdl_name.as_deref()) {
+            continue;
+        }
+        let cap_path = entry.path().join("device/capabilities/key");
+        let has_menu_cap = fs::read_to_string(&cap_path)
+            .map(|cap| {
+                parse_sysfs_key_cap_has_code(&cap, BTN_MODE)
+                    || parse_sysfs_key_cap_has_code(&cap, KEY_MENU)
+                    || parse_sysfs_key_cap_has_code(&cap, KEY_HOMEPAGE)
+            })
+            .unwrap_or(false);
+        if !has_menu_cap {
+            continue;
+        }
+        let is_exact_pref = preferred_sdl_name
+            .as_deref()
+            .map(|p| p.eq_ignore_ascii_case(&name))
+            .unwrap_or(false)
+            || name.eq_ignore_ascii_case("muOS-Keys");
+        matched.push((is_exact_pref, name, PathBuf::from("/dev/input").join(fname)));
+    }
+
+    // If an exact preferred gamepad (e.g. muOS-Keys) exists, only watch that node
+    if matched.iter().any(|(exact, _, _)| *exact) {
+        matched.retain(|(exact, _, _)| *exact);
+    }
+
+    matched
+        .into_iter()
+        .map(|(_, name, path)| (name, path))
+        .collect()
+}
+
+/// Returns true when a readable gamepad `/dev/input/event*` node advertises `BTN_MODE` / `KEY_MENU`
+/// / `KEY_HOMEPAGE`, allowing the daemon to handle double-tap MENU cleanly (showing remaining time
+/// immediately on tap #1 and sending UDP `QUIT` on tap #2) without RetroArch's built-in message
+/// blocking our `SHOW_MSG` in the queue.
+pub fn evdev_menu_button_available() -> bool {
+    for (_, dev_path) in candidate_gamepad_evdev_paths() {
+        if fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&dev_path)
+            .is_ok()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn open_active_gamepad_evdevs() -> Vec<(String, PathBuf, fs::File)> {
+    let mut files = Vec::new();
+    for (name, dev_path) in candidate_gamepad_evdev_paths() {
+        if let Ok(f) = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&dev_path)
+        {
+            files.push((name, dev_path, f));
+        }
+    }
+    files
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+enum MenuTapAction {
+    Ignore,
+    ShowOsd,
+    QuitGame,
+}
+
+#[derive(Debug, Default)]
+struct DoubleTapMenuState {
+    armed_at: Option<Instant>,
+}
+
+impl DoubleTapMenuState {
+    const DEBOUNCE: Duration = Duration::from_millis(120);
+    const WINDOW: Duration = Duration::from_millis(2500);
+
+    fn reset(&mut self) {
+        self.armed_at = None;
+    }
+
+    fn on_press(&mut self, now: Instant) -> MenuTapAction {
+        if let Some(first) = self.armed_at {
+            let elapsed = now.saturating_duration_since(first);
+            if elapsed < Self::DEBOUNCE {
+                return MenuTapAction::Ignore;
+            }
+            if elapsed <= Self::WINDOW {
+                self.armed_at = None;
+                return MenuTapAction::QuitGame;
+            }
+        }
+        self.armed_at = Some(now);
+        MenuTapAction::ShowOsd
+    }
+}
 
 pub struct DaemonConfig {
     pub data_dir: PathBuf,
@@ -203,6 +399,28 @@ impl DaemonRuntime {
             eprintln!("[yasumu-daemon] stopping Parent Portal");
             handle.stop();
         }
+    }
+
+    /// Builds the localized OSD message shown immediately on the 1st MENU tap during gameplay:
+    /// combines remaining playtime + quit prompt when quota is active, or just the quit prompt
+    /// when playtime quotas are disabled.
+    pub fn build_menu_osd_message(&self) -> String {
+        let mut guard = self.ctx.lock().unwrap();
+        let lang = crate::i18n::Language::from_code(&guard.store.config.language);
+        let tr = crate::i18n::strings(lang);
+        if !guard.store.config.quota_enabled {
+            return tr.osd_press_again_quit.to_string();
+        }
+        let local = guard.time.local_now(&guard.store.config.timezone);
+        let eval = guard.store.evaluate(&local, true);
+        if eval.lock_status != LockStatus::Unlocked
+            || eval.effective_remaining_seconds == 0
+            || eval.effective_remaining_seconds == u64::MAX
+        {
+            return tr.osd_press_again_quit.to_string();
+        }
+        let rem_mins = (eval.effective_remaining_seconds + 59) / 60;
+        crate::i18n::format_osd_menu_remaining(lang, rem_mins)
     }
 
     pub fn build_status(&self) -> DaemonStatus {
@@ -457,6 +675,80 @@ pub fn run_daemon(cfg: DaemonConfig, stop_flag: Option<Arc<AtomicBool>>) -> Resu
         }
     });
 
+    // Spawn passive evdev MENU watcher (active only while RetroArch is running on real hardware):
+    // 1st MENU tap immediately shows localized remaining time + quit prompt via UDP `SHOW_MSG`;
+    // 2nd MENU tap within 2.5s sends UDP `QUIT` so RetroArch auto-saves and exits cleanly.
+    let stop_menu = stop.clone();
+    let rt_menu = runtime.clone();
+    let dev_mode = cfg.dev_mode;
+    let menu_watcher_handle = thread::spawn(move || {
+        if dev_mode {
+            return;
+        }
+        let mut open_devs: Vec<(String, PathBuf, fs::File)> = Vec::new();
+        let mut tap_state = DoubleTapMenuState::default();
+        let mut buf = [0u8; 24 * 16];
+
+        while !stop_menu.load(Ordering::Relaxed) {
+            if !rt_menu.retroarch.is_retroarch_running() {
+                if !open_devs.is_empty() {
+                    open_devs.clear();
+                }
+                tap_state.reset();
+                thread::sleep(Duration::from_millis(200));
+                continue;
+            }
+
+            if open_devs.is_empty() {
+                open_devs = open_active_gamepad_evdevs();
+                // Drain any buffered events left over from launcher navigation
+                for (name, path, f) in &mut open_devs {
+                    eprintln!(
+                        "[yasumu-daemon] watching MENU on {} ({})",
+                        path.display(),
+                        name
+                    );
+                    while f.read(&mut buf).map(|n| n > 0).unwrap_or(false) {}
+                }
+                if open_devs.is_empty() {
+                    thread::sleep(Duration::from_millis(300));
+                    continue;
+                }
+            }
+
+            let mut menu_pressed = false;
+            for (_, _, f) in &mut open_devs {
+                loop {
+                    match f.read(&mut buf) {
+                        Ok(n) if n > 0 => {
+                            if parse_evdev_menu_press(&buf[..n]) {
+                                menu_pressed = true;
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+            }
+
+            if menu_pressed {
+                match tap_state.on_press(Instant::now()) {
+                    MenuTapAction::Ignore => {}
+                    MenuTapAction::ShowOsd => {
+                        let msg = rt_menu.build_menu_osd_message();
+                        eprintln!("[yasumu-daemon] MENU tap 1 -> SHOW_MSG {:?}", msg);
+                        let _ = rt_menu.retroarch.show_message(&msg);
+                    }
+                    MenuTapAction::QuitGame => {
+                        eprintln!("[yasumu-daemon] MENU tap 2 -> UDP QUIT");
+                        let _ = rt_menu.retroarch.quit_retroarch(false);
+                    }
+                }
+            }
+
+            thread::sleep(Duration::from_millis(20));
+        }
+    });
+
     while !stop.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((stream, _addr)) => {
@@ -476,6 +768,7 @@ pub fn run_daemon(cfg: DaemonConfig, stop_flag: Option<Arc<AtomicBool>>) -> Resu
 
     runtime.stop_portal();
     let _ = watchdog_handle.join();
+    let _ = menu_watcher_handle.join();
     let _ = fs::remove_file(&cfg.socket_path);
     Ok(())
 }
@@ -589,5 +882,104 @@ mod tests {
         let st = rt.build_status();
         assert_eq!(st.lock_status, LockStatus::QuotaReached);
         assert_eq!(st.effective_remaining_seconds, 0);
+    }
+
+    #[test]
+    fn test_evdev_menu_press_parsing_and_localized_osd_formatting() {
+        let to_bytes = |ev: LinuxInputEvent| -> Vec<u8> {
+            let sz = std::mem::size_of::<LinuxInputEvent>();
+            let slice = unsafe {
+                std::slice::from_raw_parts((&ev as *const LinuxInputEvent) as *const u8, sz)
+            };
+            slice.to_vec()
+        };
+
+        // BTN_MODE press down triggers
+        assert!(parse_evdev_menu_press(&to_bytes(LinuxInputEvent {
+            type_: EV_KEY,
+            code: BTN_MODE,
+            value: 1,
+            ..Default::default()
+        })));
+        // Key release and repeat are ignored
+        assert!(!parse_evdev_menu_press(&to_bytes(LinuxInputEvent {
+            type_: EV_KEY,
+            code: BTN_MODE,
+            value: 0,
+            ..Default::default()
+        })));
+        assert!(!parse_evdev_menu_press(&to_bytes(LinuxInputEvent {
+            type_: EV_KEY,
+            code: BTN_MODE,
+            value: 2,
+            ..Default::default()
+        })));
+        // Non-menu gamepad button (BTN_SOUTH = 304) is ignored
+        assert!(!parse_evdev_menu_press(&to_bytes(LinuxInputEvent {
+            type_: EV_KEY,
+            code: 304,
+            value: 1,
+            ..Default::default()
+        })));
+
+        // Candidate gamepad filter skips internal raw source and power keys
+        assert!(is_candidate_gamepad_evdev("muOS-Keys", Some("muOS-Keys")));
+        assert!(!is_candidate_gamepad_evdev("muOS-Input-Source", Some("muOS-Keys")));
+        assert!(!is_candidate_gamepad_evdev("axp2202-pek", Some("muOS-Keys")));
+
+        // Sysfs key capability bitmask check for BTN_MODE (316)
+        // On 64-bit Linux: word 4 (5th from right), bit 60 -> 0x1000000000000000
+        let cap_with_mode = if usize::BITS == 64 {
+            "1000000000000000 0 0 0 0"
+        } else {
+            "10000000 0 0 0 0 0 0 0 0 0"
+        };
+        assert!(parse_sysfs_key_cap_has_code(cap_with_mode, BTN_MODE));
+        assert!(!parse_sysfs_key_cap_has_code("0 0 0 0 0", BTN_MODE));
+
+        // Double-tap MENU state machine: tap 1 -> ShowOsd, bounce <120ms -> Ignore, tap 2 <=2.5s -> QuitGame
+        let mut tap = DoubleTapMenuState::default();
+        let t0 = Instant::now();
+        assert_eq!(tap.on_press(t0), MenuTapAction::ShowOsd);
+        assert_eq!(
+            tap.on_press(t0 + Duration::from_millis(50)),
+            MenuTapAction::Ignore
+        );
+        assert_eq!(
+            tap.on_press(t0 + Duration::from_millis(400)),
+            MenuTapAction::QuitGame
+        );
+        // Next tap after quit arms fresh
+        assert_eq!(
+            tap.on_press(t0 + Duration::from_millis(600)),
+            MenuTapAction::ShowOsd
+        );
+        // Tap after 2.5s window expires re-shows OSD instead of quitting
+        assert_eq!(
+            tap.on_press(t0 + Duration::from_millis(3500)),
+            MenuTapAction::ShowOsd
+        );
+
+        // Verify French & English combined OSD strings fit cleanly on 4:3 displays
+        let fr = crate::i18n::format_osd_menu_remaining(crate::i18n::Language::Fr, 45);
+        assert_eq!(fr, "45 min · Appuyez encore pour quitter");
+        let en = crate::i18n::format_osd_menu_remaining(crate::i18n::Language::En, 45);
+        assert_eq!(en, "45 min left · Press again to quit");
+        let canvas = crate::ui_renderer::UiCanvas::new(640, 480);
+        for lang in [
+            crate::i18n::Language::En,
+            crate::i18n::Language::Fr,
+            crate::i18n::Language::Es,
+            crate::i18n::Language::De,
+        ] {
+            let msg = crate::i18n::format_osd_menu_remaining(lang, 120);
+            let w = canvas.measure_text(&msg, crate::ui_renderer::FontKind::SansExtraBold, 30.0, 0.0);
+            assert!(
+                w < 560.0,
+                "OSD message {:?} ({:.1}px) too wide for 640x480 display",
+                msg,
+                w
+            );
+        }
     }
 }

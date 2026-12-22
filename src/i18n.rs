@@ -110,6 +110,15 @@ pub struct Strings {
     // RetroArch UDP OSD
     pub osd_5m_left: &'static str,
     pub osd_1m_left: &'static str,
+    pub osd_press_again_quit: &'static str,
+    pub osd_menu_quit_suffix: &'static str,
+}
+
+/// Formats the compact single-line RetroArch OSD message shown on a single MENU press
+/// (combining remaining playtime + quit prompt so it fits cleanly on 4:3 640x480 screens).
+pub fn format_osd_menu_remaining(lang: Language, rem_mins: u64) -> String {
+    let tr = strings(lang);
+    format!("{}{}", rem_mins, tr.osd_menu_quit_suffix)
 }
 
 pub fn strings(lang: Language) -> &'static Strings {
@@ -175,6 +184,8 @@ static EN: Strings = Strings {
     key_amount: "Amount",
     osd_5m_left: "5 minutes left!",
     osd_1m_left: "1 minute left!",
+    osd_press_again_quit: "Press again to quit",
+    osd_menu_quit_suffix: " min left · Press again to quit",
 };
 
 static FR: Strings = Strings {
@@ -229,6 +240,8 @@ static FR: Strings = Strings {
     key_amount: "Durée",
     osd_5m_left: "Plus que 5 minutes !",
     osd_1m_left: "Plus qu'1 minute !",
+    osd_press_again_quit: "Appuyez encore pour quitter",
+    osd_menu_quit_suffix: " min · Appuyez encore pour quitter",
 };
 
 static ES: Strings = Strings {
@@ -283,6 +296,8 @@ static ES: Strings = Strings {
     key_amount: "Tiempo",
     osd_5m_left: "¡Quedan 5 minutos!",
     osd_1m_left: "¡Queda 1 minuto!",
+    osd_press_again_quit: "Pulsa de nuevo para salir",
+    osd_menu_quit_suffix: " min · Pulsa de nuevo para salir",
 };
 
 static DE: Strings = Strings {
@@ -337,6 +352,8 @@ static DE: Strings = Strings {
     key_amount: "Dauer",
     osd_5m_left: "Noch 5 Minuten!",
     osd_1m_left: "Noch 1 Minute!",
+    osd_press_again_quit: "Erneut drücken zum Beenden",
+    osd_menu_quit_suffix: " min · Erneut drücken: Beenden",
 };
 
 static JA: Strings = Strings {
@@ -391,6 +408,8 @@ static JA: Strings = Strings {
     key_amount: "時間",
     osd_5m_left: "あと5分です！",
     osd_1m_left: "あと1分です！",
+    osd_press_again_quit: "もう一度押すと終了",
+    osd_menu_quit_suffix: "分 · もう一度押すと終了",
 };
 
 static ZH: Strings = Strings {
@@ -445,4 +464,6 @@ static ZH: Strings = Strings {
     key_amount: "时长",
     osd_5m_left: "还剩 5 分钟！",
     osd_1m_left: "还剩 1 分钟！",
+    osd_press_again_quit: "再按一次退出",
+    osd_menu_quit_suffix: "分钟 · 再按一次退出",
 };
